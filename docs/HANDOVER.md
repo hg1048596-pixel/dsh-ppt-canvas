@@ -1,9 +1,77 @@
 # HANDOVER — dsh-ppt-canvas 交接文档
 
 > 给接手的 agent。本文档只写**实测验证过的**事实，凡属推测会明确标注。
-> 最后更新：2026-10-17，由完成了「原生 PPT 级就地编辑」十轮迭代的 agent 写下。
-> 逐轮的详细过程记录在 WorkBuddy 工作区日志：
+> 最后更新：**2026-11-12**（第 2 次换代交接：开源发布 + npm 上线 + 收录合并）。
+> 前一版 2026-10-17 由完成「原生 PPT 级就地编辑」十轮迭代的 agent 写下，技术章节沿用。
+> 逐轮过程记录在 WorkBuddy 工作区日志：
 > `C:\Users\<user>\WorkBuddy\2026-10-15-00-23-54\.workbuddy\memory\2026-10-15.md`
+
+---
+
+## 0. 现状快照与接手清单（2026-11-12 核实）
+
+> 这一节是**当前事实**，与后文的技术章节分开读。所有条目都当场验证过，验证方式附在括号里。
+
+### 0.1 三个「已上线」状态
+
+| 渠道 | 状态 | 证据 |
+|---|---|---|
+| GitHub | `https://github.com/hg1048596-pixel/dsh-ppt-canvas`，46 次提交，HEAD `e7bd969`（2026-10-18），与 `origin/main` 一致 | `git rev-parse HEAD` == `git ls-remote origin` |
+| npm | `dsh-ppt-canvas@1.0.0`，`latest → 1.0.0`，`repository` 已指回 GitHub | `npm view dsh-ppt-canvas version` |
+| awesome-dsh-plugin | **已合并**：PR **#8014**，条目在 `data/plugins/hg1048596-pixel__dsh-ppt-canvas.yml`，`category: ui` | 上游 `refs/pull/8014/head` = 本地提交 `5ffcd2d`；raw 取上游 main 该文件 200 |
+
+### 0.2 测试基线（2026-11-12 实跑）
+
+```
+engine 40 | concurrency 9 | api 33 | client 26 | css 4 | no-window 6 | host-load 10 | render 9
+= 137 项，9 个套件全 OK，sync in sync，退出码 0
+node v22.23.2（C:\Program Files\nodejs\node.exe，系统 node 就够用，不必找 .dsh 里的运行时）
+```
+
+### 0.3 ⚠️ 当前实例里插件是**关闭**状态（接手第一件事）
+
+profile 的 `cordis.patch.yml` 第 474 行把它关掉了：
+
+```yaml
+- id: ppt-canvas
+  disabled: true      # ← 这就是原因
+```
+
+因此：
+
+- `http://127.0.0.1:<GUI 端口>/dsh-ppt/api/status` → **404**
+- `http://127.0.0.1:19488` → **不监听**
+- 但入口模块本身没问题：`import('.../plugin/host.js')` 正常导出 `DeckStore / apply / inject([]) / name`
+
+**恢复步骤**：把 profile `cordis.patch.yml` 里那两行改成 `disabled: false`（或走插件管理界面重新启用）→ 重启 DSH → 确认：
+
+```powershell
+(Invoke-WebRequest "http://127.0.0.1:19488/dsh-ppt/api/requests" -UseBasicParsing).Content
+# health.toolRegistration 必须是 "ok"，registeredTools 应有 4 个
+```
+
+### 0.4 环境相对上一版的变化（旧值已失效，别再照抄）
+
+| 项 | 2026-10-17 的旧值 | **现在** |
+|---|---|---|
+| DSH checkout | `D:\deepseek harness desktop official\resources\app.asar\dsh\` | `D:\DeepSeek-Harness-rc5\resources\app.asar\dsh\` |
+| GUI | 固定 19387 | **每次启动随机**（本次 62185），且有鉴权（401） |
+| Node | `.dsh\dsh-runtimes\...\node.exe` | 系统 `C:\Program Files\nodejs\node.exe`（v22.23.2） |
+| 插件安装 | junction 到 profile `node_modules` | 仍是 junction（`link:D:/deepseek harness plugin/dsh-ppt-canvas`），但**被 disabled** |
+
+### 0.5 工作区根目录里的东西（哪些该留）
+
+```
+D:\deepseek harness plugin\
+  dsh-ppt-canvas\              插件开发树（唯一的正式代码仓）
+  .pr-awesome\                 收录 PR 用的克隆（分支 add-dsh-ppt-canvas，已推 fork）
+  awesome-dsh-plugin\          你自己 fork 的克隆（当前在 update-dsh-recall-unread 分支）
+  awesome-dsh-plugin-submission\  用途不明，未发现条目文件 → 疑似残留，可删
+  _audit\ .work\ .tooling\ .mcp\ .pnpm-store\ .npm-cache*\  各种中间产物
+  %SystemDrive%\                 ← 目录名就是字面量 %SystemDrive%，疑似某次命令写错留下的，可删
+```
+
+> 清前建议先看一眼内容；`dsh-ppt-canvas` 之外的可删，别误删 `debug/repro.pptx`（里面有用户文件副本，见 6.5）。
 
 ---
 
@@ -27,14 +95,15 @@
 | 项 | 值 |
 |---|---|
 | 工作区（插件开发树） | `D:\deepseek harness plugin\dsh-ppt-canvas` |
-| DSH checkout | `D:\deepseek harness desktop official\resources\app.asar\dsh\` |
+| DSH checkout | `D:\DeepSeek-Harness-rc5\resources\app.asar\dsh\`（2026-11-12 核实；旧路径 `deepseek harness desktop official` 已失效） |
 | DSH profile | `C:\Users\<user>\.dsh\profiles\desktop` |
 | 插件安装位置 | `<profile>\node_modules\dsh-ppt-canvas` |
 | 安装方式 | `package.json` 里 `"dsh-ppt-canvas": "link:..."`（junction，**不是拷贝**） |
-| GUI | `http://127.0.0.1:19387`（有鉴权，401；自动化测试别走这条路，见 4.7） |
-| 独立通道（插件自起 HTTP） | `http://127.0.0.1:19488`（占用则顺延 19489-19492） |
-| Node | `C:\Users\<user>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe` |
-| 版本控制 | **有 git 了**（2026-10-15 初始化，逐轮提交）。提交身份用 `git -c user.name=... -c user.email=...` 临时指定，**不要动全局配置** |
+| 启用状态 | **profile `cordis.patch.yml` 里是 `disabled: true`** → 当前不生效，见 §0.3 |
+| GUI | 每次启动**随机端口**（本次 62185），有鉴权（401；自动化测试别走这条路，见 4.7） |
+| 独立通道（插件自起 HTTP） | `http://127.0.0.1:19488`（占用则顺延 19489-19492）；插件被 disabled 时不监听 |
+| Node | `C:\Program Files\nodejs\node.exe`（v22.23.2 已够用）；旧值 `C:\Users\<user>\.dsh\dsh-runtimes\...\node.exe` |
+| 版本控制 | **有 git**（2026-10-15 初始化）。提交身份用 `git -c user.name=... -c user.email=...` 临时指定，**不要动全局配置** |
 
 ### 2.1 五个必须知道的坑
 
@@ -48,13 +117,15 @@
 1. **`plugin/index.js` 绝对不能存在**（历史事故：目录包解析优先命中旧副本且无报错）。
    `tools/sync-plugin.mjs` 会主动删除它。
 2. **改 host 代码必须重启 DSH**（HMR 忽略 node_modules）。client 改动刷新页面即可。
-   **重启方式（实测可靠）**：
+   **重启方式（2026-11-12 核实：程序实际在 `D:\DeepSeek-Harness-rc5\`）**：
    ```powershell
    Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue | Stop-Process -Force
    Start-Sleep -Seconds 3
-   explorer.exe 'D:\deepseek harness desktop official\DeepSeek Harness.exe'
+   explorer.exe 'D:\DeepSeek-Harness-rc5\DeepSeek Harness.exe'
    Start-Sleep -Seconds 16   # 然后轮询 health
    ```
+   旧路径 `D:\deepseek harness desktop official\...` 已不存在；另有
+   `%LOCALAPPDATA%\Programs\DeepSeek Harness\` 也可作为候选。**启动前先 `Get-Process` 看实际 `Path`**。
    **GUI 程序一律走 `explorer.exe` 启动**——shell 会话注入的 `ELECTRON_RUN_AS_NODE` /
    `NODE_OPTIONS` 会让 Electron 以纯 Node 模式启动即退（无窗口无报错）。
 3. **`inject` 数组会让插件永久挂起**（历史事故）。`host/index.js` 保持 `inject=[]`。
@@ -94,10 +165,10 @@
 ## 3. 命令速查
 
 ```powershell
-$node = "C:\Users\<user>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
+# 2026-11-12 核实：系统 node 就够（v22.23.2）
+$node = "C:\Program Files\nodejs\node.exe"
 $dev  = "D:\deepseek harness plugin\dsh-ppt-canvas"
-
-# 全部测试 + 同步检查（健康度基线）
+# 全部测试 + 同步检查（健康度基线：9 套件 137 项）
 & $node "$dev\tools\test-all.mjs"
 & $node "$dev\tools\sync-plugin.mjs"          # 改完源码必须跑
 & $node "$dev\tools\inspect-deck.mjs" <deck.pptx> [--json]
@@ -329,6 +400,10 @@ p10 同理），`'Automated't o` 这类是**作者原始笔误**，都早于插�
 `normAutofit` 缩字号、表格单元格填充/边框、形状旋转在 Client 的应用确认。
 精确渲染模式下对"看"影响小；对 DOM 桥接期（全量 renderShape）仍有影响。
 
+> **完整、逐条带证据的缺陷清单在 [`docs/AUDIT.md`](AUDIT.md)**（架构/正确性/安全/健壮性/性能/测试/
+> 文档一致性七层，含已修项与 §8 已知限制）。2026-10 那轮重构按它修了约 35 项，测试从 111 增到 137。
+> 其中**多母版的主题色已按页解析**，但**母版文本默认值仍只取第一份 master**（多母版时会输出 warning）。
+
 ### 6.4 已解决（历史条目，勿重复排查）
 
 - 工具注册（`health.toolRegistration = ok`，4 工具，已多轮验证）
@@ -341,6 +416,8 @@ p10 同理），`'Automated't o` 这类是**作者原始笔误**，都早于插�
 
 - `debug/`（含用户文件副本 repro.pptx，**清理前确认隐私**）
 - `.windowtest/`、`tools/_*.js`（宿主源码摘录，只读参考）、`tools/.probe/`、`tools/_scdir/`
+- 工作区根目录的非插件目录（`.pr-awesome`、`awesome-dsh-plugin*`、`_audit`、`%SystemDrive%` 等），
+  详见 §0.5 —— 都**不在** git 仓库里，删了不影响插件
 
 ### 6.6 单文档限制
 
@@ -351,7 +428,7 @@ p10 同理），`'Automated't o` 这类是**作者原始笔误**，都早于插�
 ## 7. 一次典型改动的完整流程
 
 ```powershell
-$node = "C:\Users\<user>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
+$node = "C:\Program Files\nodejs\node.exe"
 $dev  = "D:\deepseek harness plugin\dsh-ppt-canvas"
 
 # 1) 只改 host/ 与 client/（plugin/ 是 sync 产物）
@@ -381,7 +458,122 @@ UTF-8 中文与反引号）。一律用编辑工具或 `tools/*.mjs`。
 | 工具调用被 API 拒（type: null） | 参数 schema 是否有布尔 additionalProperties/无 type 节点（2.1.5） |
 | unknown session | 会话自愈是否生效；`sessions.list` 快照是否为空 |
 | 按钮灰、无反应 | 界面原因文本 + `sessionDiagnostics` + `health` |
-| 插件完全不工作 | `plugin/index.js`；inject 非空；host 改后是否重启 |
+| 插件完全不工作 | **先看 profile `cordis.patch.yml` 是否 `disabled: true`（§0.3）**；`plugin/index.js`；inject 非空；host 改后是否重启 |
 | 高亮框错位 | slidewrap 缩放方式（必须 zoom）；localPoint /zoom；textarea 是否漏乘 zoom |
 | 排版不对 | 5.3 流程：原始 XML ↔ Deck 模型对照 |
 | 样式静默失效 | `tests/css.test.mjs` |
+| 干净克隆下 `sync --check` 报 out of date | 换行符被转成 CRLF；确认 `.gitattributes` 存在且 `* text=auto eol=lf`（§9.6） |
+
+---
+
+## 9. 发布与收录（2026-10 新增的运维流程）
+
+> 这一节是「代码写完之后」的事：推 GitHub、发 npm、进 awesome 列表。全部经过实操。
+
+### 9.1 推 GitHub —— 必须带 SSL 后端参数
+
+这台机器的 git 默认走 schannel，对 GitHub 会报
+`schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS`。**所有 git 网络操作都要加**：
+
+```powershell
+git -c http.sslBackend=openssl push
+git -c http.sslBackend=openssl clone <url> <dir>
+```
+
+（读操作如 `clone` / `ls-remote` 不需要凭据；`push` 需要，而**本会话的进程拿不到**用户的
+凭据管理器条目 —— 会报 `could not read Username`。所以 push 要么用户自己跑，要么给 token。）
+
+### 9.2 发 npm —— 账号开了 staged publishing，坑很多
+
+实测踩到的顺序问题：
+
+1. **包名要事先确认**：`npm view <name> version` 返回 404 才代表名字可用。
+2. **`~/.npmrc` 里的 token 可能是过期的**。症状很有欺骗性：`npm publish` 报
+   `E404 Not Found - PUT https://registry.npmjs.org/<pkg>` —— 看似包名问题，其实是**未认证**
+   （npm 对未认证的 PUT 故意返回 404）。先 `npm whoami` 确认。
+3. **账号启用了分阶段发布（staged publishing）**：
+   - 普通 `npm publish` 只会留下一个 `0.0.0-stage` 占位包（描述是
+     "Temporary package placeholder for staged publishing"），真版本进入暂存区；
+   - `npm view` 默认**隐藏**暂存版本（`include-staged=false`），所以看起来像「只发了个空包」；
+   - 加 `--include-staged` 才能看到真相：`npm view <pkg> versions --include-staged`。
+4. **本地 npm 10.9.8 没有 `stage` 子命令**（需 npm 11+）：
+   `npx --yes npm@latest stage list|approve <uuid> ...`
+5. **2FA**：Publish 类型的 token 一律要 OTP（`EOTP`），只有 Automation 类型免；而 npm 已在
+   收紧「绕过 2FA」。OTP 只有约 30 秒寿命，**跨会话转述基本来不及** —— 让用户在自己终端跑最快。
+6. **沙箱写不了默认 npm cache**（`%LOCALAPPDATA%\npm-cache` → EPERM）。所有 npm 命令都要加：
+
+```powershell
+npm publish --cache "$env:TEMP\dsh-npm-cache" --otp=<6位码>
+```
+
+发布后的验证（比 `npm view` 更可信）：
+
+```powershell
+npm pack <pkg>            # 默认安装会拿到什么
+npm install <pkg> --prefix <临时目录>   # 真装一遍，核对文件清单与 dsh.bundle
+```
+
+### 9.3 进 awesome 列表
+
+- 贡献指南：<https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md>
+- **只加一个文件**：`data/plugins/<owner>__<repo>.yml`（本插件：`hg1048596-pixel__dsh-ppt-canvas.yml`）
+- 两个 README 由脚本生成，**不要手改**
+- 描述里的 `: `（冒号+空格）必须加引号，否则 YAML 解析成嵌套键
+- 硬性门槛：`package.json` 有 `dsh.bundle`、仓库**创建满 1 天**、加 `dsh-plugin` topic
+- 本插件 PR：**#8014（已合并）**，条目文件内容与仓库 `awesome-entry.yml` 一致
+
+条目定稿（改了描述时两处要同步：仓库 About 与条目 `description.en`）：
+
+```yaml
+url: https://github.com/hg1048596-pixel/dsh-ppt-canvas
+name: hg1048596-pixel/dsh-ppt-canvas
+category: ui
+description:
+  en: 'Element-level PowerPoint canvas that edits the opened .pptx in place: click, marquee-select or pick a whole slide, describe the change, and the AI writes byte-preserving OOXML patches with undo and redo.'
+  zh: '元素级 PPT 画布，就地改写已打开的 .pptx：点选、框选或整页选中后用自然语言描述改动，AI 以字节保真的 OOXML 补丁写入，支持撤销与重做。'
+```
+
+> 查重：列表里已有多个 PPT 插件，最接近的是 `yunfeizhu/dsh-pptx-editor`（浏览器内编辑 + 下载，
+> 其 README 自述「不写、不覆盖 .pptx」）。本插件的差异是**就地改写磁盘文件 + 元素级画布选区 +
+> 未触碰部件逐字节复制**，描述里刻意点明这点。
+
+### 9.4 截图
+
+市场详情页读仓库根的 `screenshots.json`（1-8 张，路径相对、不能跳出目录）：
+
+```json
+["assets/screenshot-1.png"]
+```
+
+换图只需推自己的仓库，不用改列表。不声明也可以（市场会从 README 抽图）。
+
+### 9.5 npm 包的边界
+
+- `files` 只含 `plugin/`、`cordis.patch.yml`、`README.md`、`LICENSE`（20 个文件，约 166 KB）
+- `screenshots.json` 与 `assets/` **刻意不打包**（市场从 GitHub 读图，包体保持精简）
+- 发布前务必确认没有第三方源码混入（历史问题见 §9.6）
+
+### 9.6 ⚠️ 换行符坑（会让任何干净克隆的 `sync --check` 失败）
+
+仓库必须保留 `.gitattributes`：
+
+```gitattributes
+* text=auto eol=lf
+*.pptx binary
+*.png  binary
+```
+
+原因：Windows 的 `core.autocrlf=true` 会把源码检出成 CRLF，而 `tools/sync-plugin.mjs` 是**逐字节**
+比对的、构建又把源码原样内联进 `plugin/client.js` → 干净克隆必然报
+`plugin/client.js is out of date`，构建也不可复现。加了属性后 `git worktree`/克隆检出均为 LF。
+
+### 9.7 开源前的清理（已做过，别再引入）
+
+- `tools/_*.js`（约 1.2 MB）是从 `app.asar` 抽出的 **DeepSeek 自家代码**（`dsh-client-ui-conversation`
+  bundle、typert 生成物）→ 已移出跟踪并写进 `.gitignore`，本地需要时用 `tools/asar-extract.mjs` 重抽
+- 文档里的本机用户名（`C:\Users\<user>`）已脱敏
+- 发布前自检：
+
+```powershell
+git -C $dev grep -n -E "Hanson Gao|ghp_|github_pat_|sk-[A-Za-z0-9]{10}"   # 应为空
+```
