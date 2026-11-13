@@ -1,0 +1,402 @@
+{
+  "generatedAt": "2026-11-13T21:59:19.868Z",
+  "version": "1.1.0",
+  "published": false,
+  "pushed": false,
+  "tests": [
+    {
+      "name": "version and source lock are coherent",
+      "passed": true
+    },
+    {
+      "name": "check-sync",
+      "passed": true,
+      "exitCode": 0,
+      "log": "check-sync.log"
+    },
+    {
+      "name": "npm-pack",
+      "passed": true,
+      "exitCode": 0,
+      "log": "npm-pack.log"
+    },
+    {
+      "name": "actual gzip/tar entries and npm integrity match",
+      "passed": true
+    },
+    {
+      "name": "archive excludes development, dependency, debug and private payloads",
+      "passed": true
+    },
+    {
+      "name": "package has zero runtime, optional, peer or bundled dependencies",
+      "passed": true
+    },
+    {
+      "name": "four real PNGs, SVG icon, bilingual README and DSH entries are present",
+      "passed": true
+    },
+    {
+      "name": "README relative resources and declared development commands resolve",
+      "passed": true
+    },
+    {
+      "name": "preview-check",
+      "passed": true,
+      "exitCode": 0,
+      "log": "preview-check.log"
+    },
+    {
+      "name": "host-load",
+      "passed": true,
+      "exitCode": 0,
+      "log": "host-load.log"
+    },
+    {
+      "name": "client-harness",
+      "passed": true,
+      "exitCode": 0,
+      "log": "client-harness.log"
+    },
+    {
+      "name": "isolated-npm-install",
+      "passed": true,
+      "exitCode": 0,
+      "log": "isolated-npm-install.log"
+    },
+    {
+      "name": "installed-exports-and-classic-client",
+      "passed": true,
+      "exitCode": 0,
+      "log": "installed-exports-and-classic-client.log"
+    },
+    {
+      "name": "shipped client equals the bundle covered by the prior 382 checks",
+      "passed": true
+    }
+  ],
+  "limitations": [],
+  "tarball": {
+    "file": "dsh-ppt-canvas-1.1.0.tgz",
+    "size": 664814,
+    "sha512": "0a45da8d0a95dd67ccef404be1f2a793031539fe1e225d39b42b1ea676bbcb49e80e2f03af65f4a3ff29fca201d8ac4f65f6312783da8fd4d6b2509cb2086535",
+    "integrity": "sha512-CkXajQqV3WfM70BL4fKnkwMVOf4eIl05tCsepna7y0noDi8Dr2X0o/8p/KIB2KxPZfYxJ4Paj9TWslCcsghlNQ==",
+    "sha1": "59908fd8a97d486ecced59a17fa86b381da6cf48",
+    "unpackedSize": 1203433,
+    "files": [
+      {
+        "path": "CHANGELOG.md",
+        "size": 1232,
+        "mode": 420
+      },
+      {
+        "path": "LICENSE",
+        "size": 1084,
+        "mode": 420
+      },
+      {
+        "path": "README.en.md",
+        "size": 7924,
+        "mode": 420
+      },
+      {
+        "path": "README.md",
+        "size": 7746,
+        "mode": 420
+      },
+      {
+        "path": "assets/annotation-review.png",
+        "size": 120075,
+        "mode": 420
+      },
+      {
+        "path": "assets/icon.svg",
+        "size": 764,
+        "mode": 420
+      },
+      {
+        "path": "assets/workbench-compact.png",
+        "size": 77777,
+        "mode": 420
+      },
+      {
+        "path": "assets/workbench-dark.png",
+        "size": 119314,
+        "mode": 420
+      },
+      {
+        "path": "assets/workbench-light.png",
+        "size": 121433,
+        "mode": 420
+      },
+      {
+        "path": "cordis.patch.yml",
+        "size": 213,
+        "mode": 420
+      },
+      {
+        "path": "package.json",
+        "size": 1910,
+        "mode": 420
+      },
+      {
+        "path": "plugin/annotation-conflicts.js",
+        "size": 8609,
+        "mode": 420
+      },
+      {
+        "path": "plugin/annotations-context.js",
+        "size": 7075,
+        "mode": 420
+      },
+      {
+        "path": "plugin/annotations-patch.js",
+        "size": 3468,
+        "mode": 420
+      },
+      {
+        "path": "plugin/api.js",
+        "size": 24922,
+        "mode": 420
+      },
+      {
+        "path": "plugin/assets/demo.pptx",
+        "size": 35546,
+        "mode": 420
+      },
+      {
+        "path": "plugin/client.js",
+        "size": 421694,
+        "mode": 420
+      },
+      {
+        "path": "plugin/deck-store.js",
+        "size": 39252,
+        "mode": 420
+      },
+      {
+        "path": "plugin/demo.js",
+        "size": 2633,
+        "mode": 420
+      },
+      {
+        "path": "plugin/history.js",
+        "size": 7873,
+        "mode": 420
+      },
+      {
+        "path": "plugin/host.js",
+        "size": 6452,
+        "mode": 420
+      },
+      {
+        "path": "plugin/import-copy.js",
+        "size": 9616,
+        "mode": 420
+      },
+      {
+        "path": "plugin/platform-paths.js",
+        "size": 856,
+        "mode": 420
+      },
+      {
+        "path": "plugin/pptx-read.js",
+        "size": 50765,
+        "mode": 420
+      },
+      {
+        "path": "plugin/pptx-write.js",
+        "size": 52609,
+        "mode": 420
+      },
+      {
+        "path": "plugin/region-context.js",
+        "size": 4405,
+        "mode": 420
+      },
+      {
+        "path": "plugin/render.js",
+        "size": 13808,
+        "mode": 420
+      },
+      {
+        "path": "plugin/selftest.js",
+        "size": 4821,
+        "mode": 420
+      },
+      {
+        "path": "plugin/standalone-server.js",
+        "size": 3238,
+        "mode": 420
+      },
+      {
+        "path": "plugin/temp-sweep.js",
+        "size": 2562,
+        "mode": 420
+      },
+      {
+        "path": "plugin/tools.js",
+        "size": 17119,
+        "mode": 420
+      },
+      {
+        "path": "plugin/xml.js",
+        "size": 9821,
+        "mode": 420
+      },
+      {
+        "path": "plugin/zip.js",
+        "size": 16683,
+        "mode": 420
+      },
+      {
+        "path": "screenshots.json",
+        "size": 134,
+        "mode": 420
+      }
+    ]
+  },
+  "screenshots": [
+    {
+      "file": "assets/workbench-light.png",
+      "width": 1440,
+      "height": 900,
+      "bytes": 121433,
+      "sha256": "c71464539eab23f3a50e42da02bafdd19395171c8fbdcc546d969463bab46ccb"
+    },
+    {
+      "file": "assets/workbench-dark.png",
+      "width": 1440,
+      "height": 900,
+      "bytes": 119314,
+      "sha256": "28a6a5daf7b2cf910abe47a45c0790a31b72f187818c0149a4f048aca5d02c5e"
+    },
+    {
+      "file": "assets/annotation-review.png",
+      "width": 1440,
+      "height": 900,
+      "bytes": 120075,
+      "sha256": "ddd82b0d00b6a4e84d32f54f49f05f0227f863c16569e1b9cf39a116e156c8af"
+    },
+    {
+      "file": "assets/workbench-compact.png",
+      "width": 860,
+      "height": 900,
+      "bytes": 77777,
+      "sha256": "a0976284076edd6525ff461c84765d700fa3e1ac93b9fd586604dfcb13d3d977"
+    }
+  ],
+  "readmeCommands": [
+    {
+      "document": "README.md",
+      "command": "dsh plugin --profile desktop add dsh-ppt-canvas@1.1.0",
+      "mode": "static-check; no real profile installation or publishing"
+    },
+    {
+      "document": "README.md",
+      "command": "npm ci",
+      "mode": "static-check; no real profile installation or publishing"
+    },
+    {
+      "document": "README.md",
+      "command": "npm run build",
+      "mode": "static-check; no real profile installation or publishing"
+    },
+    {
+      "document": "README.md",
+      "command": "npm test",
+      "mode": "static-check; no real profile installation or publishing"
+    },
+    {
+      "document": "README.md",
+      "command": "npm run preview",
+      "mode": "static-check; no real profile installation or publishing"
+    },
+    {
+      "document": "README.en.md",
+      "command": "dsh plugin --profile desktop add dsh-ppt-canvas@1.1.0",
+      "mode": "static-check; no real profile installation or publishing"
+    },
+    {
+      "document": "README.en.md",
+      "command": "npm ci",
+      "mode": "static-check; no real profile installation or publishing"
+    },
+    {
+      "document": "README.en.md",
+      "command": "npm run build",
+      "mode": "static-check; no real profile installation or publishing"
+    },
+    {
+      "document": "README.en.md",
+      "command": "npm test",
+      "mode": "static-check; no real profile installation or publishing"
+    },
+    {
+      "document": "README.en.md",
+      "command": "npm run preview",
+      "mode": "static-check; no real profile installation or publishing"
+    }
+  ],
+  "installedProbe": {
+    "packageName": "dsh-ppt-canvas",
+    "version": "1.1.0",
+    "hostExports": [
+      "DeckStore",
+      "apply",
+      "inject",
+      "name"
+    ],
+    "importedHostModules": [
+      "annotation-conflicts.js",
+      "annotations-context.js",
+      "annotations-patch.js",
+      "api.js",
+      "deck-store.js",
+      "demo.js",
+      "history.js",
+      "host.js",
+      "import-copy.js",
+      "platform-paths.js",
+      "pptx-read.js",
+      "pptx-write.js",
+      "region-context.js",
+      "render.js",
+      "selftest.js",
+      "standalone-server.js",
+      "temp-sweep.js",
+      "tools.js",
+      "xml.js",
+      "zip.js"
+    ],
+    "classicClientCompiled": true,
+    "clientBytes": 421694,
+    "runtimeDependencyPackages": 0
+  },
+  "previousRegression": {
+    "source": "test-artifacts/polish-final/full-test-summary.json",
+    "checks": {
+      "total": 382,
+      "passed": 382,
+      "failed": 0,
+      "skipped": 0
+    },
+    "provenance": "Unaffected suites from the initial full run plus the targeted final pass for the changed Mac test. This is not a claim that the initial npm test had zero failures.",
+    "initialFullRun": {
+      "total": 382,
+      "passed": 381,
+      "failed": 1,
+      "skipped": 0
+    },
+    "repeatedHere": false
+  },
+  "bundleSha256": "1a35943570c23a7a903fbf7edbd365fbfcff0aaf90454260db91a28a4904c091",
+  "limits": [
+    "No npm publish or git push was executed.",
+    "No npm credentials were inspected; installation was offline with empty configs and isolated home/cache.",
+    "No actual DSH profile was created or changed.",
+    "The earlier 382-check regression remains prior-run evidence; only related package smoke checks were rerun here.",
+    "Mac, DSH and AI coverage comes from the previously documented simulations."
+  ],
+  "passed": true
+}

@@ -3,13 +3,18 @@
 // 单一权威：磁盘上的 .pptx 是唯一事实。本模块把所有读写都收敛到一处，
 // 保证「选择状态 / AI 结果 / PPT 文档」三方同步时以 Host 的 rev 为准。
 
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve, basename } from 'node:path'
 import { loadPackage, readDeck } from './pptx-read.js'
 import { applyPatch } from './pptx-write.js'
 import { createHistory, deckKeyOf } from './history.js'
 import { ensureDemoDeck } from './demo.js'
+import { canonicalRegionContext, sameDocumentPath } from './region-context.js'
+import { canonicalAnnotationsContext } from './annotations-context.js'
+import { prepareAnnotationsPatch } from './annotations-patch.js'
+import { prepareImportedCopy, readImportInfo, discardCreatedImport } from './import-copy.js'
 
 /** 业务错误：带稳定 code，HTTP 层与工具层直接转发。 */
 export class DeckError extends Error {
@@ -33,11 +38,20 @@ class OpenDeck {
     this.deck = deck
     this.history = history
     this.mtimeMs = safeMtime(filePath)
+    this.importInfo = readImportInfo(filePath)
   }
 
   /** Host 侧权威 rev，来自 history（撤销/重做后也保持一致）。 */
   get rev() {
     return this.history.status(this.filePath).rev
+  }
+
+  get fingerprint() {
+    if (this.fingerprintBuffer !== this.buffer) {
+      this.fingerprintBuffer = this.buffer
+      this.fingerprintValue = createHash('sha256').update(this.buffer).digest('hex')
+    }
+    return this.fingerprintValue
   }
 }
 
@@ -87,6 +101,7 @@ export class DeckStore {
     for (const [filePath, open] of this.decks) {
       if (this.decks.size <= this.maxOpenDecks) break
       if (open === this.current) continue
+      this.invalidateOldContexts(open, true)
       this.decks.delete(filePath)
     }
   }
@@ -108,6 +123,180 @@ export class DeckStore {
     target.pkg = pkg
     target.pkgBuffer = target.buffer
     return pkg
+  }
+
+  /** A screenshot and its patch must refer to the exact opened bytes, including undo branches. */
+  assertContextCurrent(entry, { disk = false } = {}) {
+    const details = { requestedRev: entry.payload.deckRev, currentRev: this.current?.rev ?? null }
+    if (entry.open !== this.current || entry.buffer !== this.current?.buffer) {
+      throw new DeckError('staleRev', '文档或版本已经改变，请重新框选并发送。', details)
+    }
+    if (entry.payload.deckRev !== this.current.rev) {
+      throw new DeckError('staleRev', '文档版本已经改变，请重新框选并发送。', details)
+    }
+    if (disk) this.assertExactOnDisk(entry.open, entry.buffer)
+  }
+
+  assertExactOnDisk(open, expected = open.buffer) {
+    try {
+      if (readFileSync(open.filePath).equals(expected)) return
+    } catch { /* A missing or unreadable file is also a conflict. */ }
+    throw new DeckError('staleFile', '文件已被其他程序修改或无法读取，请重新载入后再试。')
+  }
+
+  contextEntry(requestId, { allowExpired = false } = {}) {
+    const entry = this.contexts.get(requestId)
+    if (entry === undefined) throw new DeckError('notFound', `no canvas context for requestId ${requestId}`)
+    if (Date.now() - entry.createdAt > CONTEXT_TTL_MS && !['applied', 'discarded'].includes(entry.proposal?.status)) {
+      entry.proposal = { status: 'stale' }
+      entry.buffer = null
+      if (!allowExpired) throw new DeckError('staleRev', '框选请求已经过期，请重新发送。')
+    }
+    return entry
+  }
+
+  /** Model tools cannot bypass a live region review through an older unreviewed context. */
+  hasPendingRegion(open = this.current) {
+    if (!open) return false
+    return [...this.contexts.values()].some(entry => ['region', 'annotations'].includes(entry.payload.selectionMode)
+      && entry.payload.requiresApproval === true && entry.open === open && entry.buffer === open.buffer
+      && Date.now() - entry.createdAt <= CONTEXT_TTL_MS
+      && (entry.proposal === undefined || ['waiting', 'ready', 'blocked'].includes(entry.proposal.status)))
+  }
+
+  proposalView(requestId) {
+    const entry = this.contextEntry(requestId, { allowExpired: true })
+    if (entry.payload.requiresApproval !== true) throw new DeckError('badRequest', 'this request does not require approval')
+    let proposal = entry.proposal
+    if (!proposal || ['ready', 'blocked'].includes(proposal.status)) {
+      try {
+        this.assertContextCurrent(entry)
+        this.assertUnchangedOnDisk(entry.open)
+      } catch {
+        entry.proposal = proposal = { status: 'stale' }
+      }
+    }
+    return {
+      status: proposal?.status ?? 'waiting', requestId,
+      baseRev: entry.payload.deckRev,
+      summary: proposal?.summary ?? '',
+      changedIds: proposal?.changedIds ?? [], ops: proposal?.ops ?? [], warnings: proposal?.warnings ?? [],
+      annotationResults: proposal?.annotationResults ?? [], issues: proposal?.issues ?? [],
+      affectedSlideIds: proposal?.affectedSlideIds ?? [], slideIds: proposal?.affectedSlideIds ?? [],
+      deck: proposal?.status === 'ready' ? proposal.deck : (proposal?.status === 'applied' ? proposal.result.deck : null),
+      ...(proposal?.status === 'applied' ? { rev: proposal.result.rev } : {}),
+    }
+  }
+
+  pendingResult(requestId, proposal) {
+    return {
+      applied: false, dryRun: false, pendingApproval: true, requestId,
+      rev: this.current.rev, summary: proposal.summary,
+      changedIds: proposal.changedIds, ops: proposal.ops, warnings: proposal.warnings, deck: null,
+      status: 'ready', annotationResults: proposal.annotationResults ?? [], issues: [],
+      affectedSlideIds: proposal.affectedSlideIds ?? [], slideIds: proposal.affectedSlideIds ?? [],
+    }
+  }
+
+  stageBlockedAnnotations(requestId, entry, patch, batch) {
+    this.assertContextCurrent(entry, { disk: true })
+    if (['discarded', 'stale', 'applied', 'ready'].includes(entry.proposal?.status)) {
+      throw new DeckError('staleRev', '此批次已有结果，请先放弃原方案再重新发送。')
+    }
+    entry.proposal = { status: 'blocked', summary: patch.summary, changedIds: [], ops: [], warnings: [],
+      annotationResults: batch.annotationResults, issues: batch.issues, affectedSlideIds: batch.affectedSlideIds }
+    return { ...this.proposalView(requestId), applied: false, dryRun: false, pendingApproval: false }
+  }
+
+  /** A bounded in-memory candidate; no files or undo entries are changed before confirmation. */
+  stageProposal(requestId, entry, patch, result) {
+    this.assertContextCurrent(entry, { disk: true })
+    if (entry.proposal?.status === 'discarded' || entry.proposal?.status === 'stale' || entry.proposal?.status === 'applied') {
+      throw new DeckError('staleRev', '此建议已结束，请重新发送修改要求。')
+    }
+    const signature = JSON.stringify(patch)
+    if (entry.proposal?.status === 'ready') {
+      if (entry.proposal.signature !== signature) throw new DeckError('staleRev', '已有待确认建议，请先确认或取消，再重新发送。')
+      return this.pendingResult(requestId, entry.proposal)
+    }
+    const candidate = Buffer.from(result.buffer)
+    const readyEntries = [...this.contexts.values()].filter(item => item.proposal?.status === 'ready')
+    let totalBytes = readyEntries.reduce((total, item) => total + item.proposal.buffer.length, candidate.length)
+    while (readyEntries.length >= 4 || totalBytes > 160 * 1024 * 1024) {
+      const oldest = readyEntries.shift()
+      if (!oldest) throw new DeckError('badRequest', 'preview exceeds the memory budget')
+      totalBytes -= oldest.proposal.buffer.length
+      oldest.proposal = { status: 'stale' }
+    }
+    const deck = readDeck(candidate, entry.open.filePath, entry.open.rev + 1)
+    deck.fileMtimeMs = entry.open.mtimeMs
+    deck.deckFingerprint = createHash('sha256').update(candidate).digest('hex')
+    if (entry.open.importInfo) deck.importInfo = { ...entry.open.importInfo }
+    const proposal = {
+      status: 'ready', signature, buffer: candidate, deck,
+      summary: patch.summary, changedIds: result.changedIds ?? [], ops: result.ops ?? [], warnings: result.warnings ?? [],
+      annotationResults: result.annotationResults ?? [], affectedSlideIds: result.affectedSlideIds ?? [], issues: [],
+    }
+    entry.proposal = proposal
+    return this.pendingResult(requestId, proposal)
+  }
+
+  async confirmProposal(requestId) {
+    const entry = this.contextEntry(requestId)
+    if (entry.payload.requiresApproval !== true) throw new DeckError('badRequest', 'this request does not require approval')
+    return this.enqueueMutation(async () => {
+      this.contextEntry(requestId)
+      const proposal = entry.proposal
+      if (proposal?.status === 'applied') return proposal.result
+      if (proposal?.status !== 'ready') throw new DeckError('staleRev', '没有可确认的建议，请重新发送。')
+      try { this.assertContextCurrent(entry, { disk: true }) } catch (error) {
+        entry.proposal = { status: 'stale' }
+        throw error
+      }
+      const result = await this.commitCandidate(entry.open, proposal.buffer, proposal, { strict: true })
+      entry.proposal = { status: 'applied', result, summary: result.summary, changedIds: result.changedIds, ops: result.ops, warnings: result.warnings,
+        annotationResults: result.annotationResults ?? [], affectedSlideIds: result.affectedSlideIds ?? [], issues: [] }
+      return result
+    })
+  }
+
+  discardProposal(requestId) {
+    const entry = this.contextEntry(requestId, { allowExpired: true })
+    if (entry.payload.requiresApproval !== true) throw new DeckError('badRequest', 'this request does not require approval')
+    // A confirmation already queued is resolved in invocation order with discard.
+    return this.enqueueMutation(() => {
+      if (entry.proposal?.status === 'applied') return this.proposalView(requestId)
+      entry.proposal = { status: 'discarded' }
+      return this.proposalView(requestId)
+    })
+  }
+
+  /** Capture the candidate and validate again when the serialized render actually runs. */
+  renderSource({ requestId, file, rev, fingerprint } = {}) {
+    const open = this.requireCurrent()
+    if (file !== undefined && !sameDocumentPath(file, open.filePath)) throw new DeckError('staleDeck', '截图文档已经切换。')
+    if (rev !== undefined && (!Number.isInteger(rev) || rev !== open.rev)) throw new DeckError('staleRev', '截图版本已经改变。')
+    if (fingerprint !== undefined && fingerprint !== open.fingerprint) throw new DeckError('staleRev', '截图文档内容已经改变。')
+    if (requestId !== undefined) {
+      const entry = this.contextEntry(requestId)
+      this.assertContextCurrent(entry, { disk: true })
+      if (entry.proposal?.status !== 'ready') throw new DeckError('staleRev', '该建议已失效或尚未生成。')
+      const candidate = entry.proposal
+      return {
+        open, buffer: candidate.buffer, pkg: loadPackage(candidate.buffer),
+        validate: () => {
+          this.assertContextCurrent(entry, { disk: true })
+          if (entry.proposal !== candidate || candidate.status !== 'ready') throw new DeckError('staleRev', '建议已确认或取消。')
+        },
+      }
+    }
+    const buffer = open.buffer
+    const validate = () => {
+      if (this.current !== open || open.buffer !== buffer) throw new DeckError('staleRev', '截图文档版本已经改变。')
+      if (file !== undefined || rev !== undefined || fingerprint !== undefined) this.assertExactOnDisk(open, buffer)
+    }
+    validate()
+    return { open, buffer, pkg: this.packageOf(open), validate }
   }
 
   /**
@@ -140,34 +329,17 @@ export class DeckStore {
    * @param {string} [name] 原始文件名（仅用于命名与显示）
    * @returns {Promise<object>} 与 open() 相同的 Deck
    */
-  async openBytes(bytes, name) {
-    const { mkdirSync, unlinkSync, writeFileSync } = await import('node:fs')
-    const { tmpdir } = await import('node:os')
-    const { join } = await import('node:path')
-    // **先校验大小再落盘**：以前是写完之后 open() 才因 80MB 上限拒绝，
-    // 被拒绝的上传文件会永久留在 picked/ 里（最多 96MB base64 解码量）。
-    const MAX_BYTES = 80 * 1024 * 1024
-    if (bytes === null || bytes === undefined || bytes.length === 0) {
-      throw new DeckError('badRequest', 'uploaded file is empty')
-    }
-    if (bytes.length > MAX_BYTES) {
-      throw new DeckError('badRequest', `presentation is too large (${bytes.length} bytes; limit ${MAX_BYTES})`)
-    }
-    const dir = join(tmpdir(), 'dsh-ppt-canvas', 'picked')
-    mkdirSync(dir, { recursive: true })
-    const base = typeof name === 'string' && /\.pptx$/i.test(name) ? name : 'picked.pptx'
-    const safe = base.replace(/[\\/:*?"<>|]/g, '_')
-    // 秒级时间戳同一秒会重名覆盖 —— 加随机后缀，注释里说的"唯一文件名"才成立。
-    const stamp = `${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 8)}`
-    const filePath = join(dir, `${stamp}-${safe}`)
-    writeFileSync(filePath, bytes)
-    try {
-      return await this.open(filePath, { force: true })
-    } catch (error) {
-      // 打不开就别把垃圾留在临时目录里
-      try { unlinkSync(filePath) } catch { /* 忽略 */ }
-      throw error
-    }
+  async openBytes(bytes, name, options = {}) {
+    return this.enqueueMutation(async () => {
+      const receipt = await prepareImportedCopy(bytes, name, options)
+      try {
+        // Reusing an import must keep its edited bytes and existing undo history.
+        return await this.open(receipt.filePath)
+      } catch (error) {
+        discardCreatedImport(receipt)
+        throw error
+      }
+    })
   }
 
   /**
@@ -220,6 +392,7 @@ export class DeckStore {
       if (drifted) history.reset(filePath, 0, 'reload')
     }
     const open = new OpenDeck(filePath, buffer, deck, history)
+    if (cached !== undefined) this.invalidateOldContexts(cached, true)
     open.mtimeMs = mtimeMs
     open.deck.rev = open.rev
     this.decks.set(filePath, open)
@@ -254,6 +427,9 @@ export class DeckStore {
     // 让客户端能廉价地判断「磁盘上的文件是否被外部程序改过」：
     // 它拿这个值和 /api/status 的 fileMtimeMs 对比即可，不必每次都重解析整包。
     deck.fileMtimeMs = open.mtimeMs
+    deck.deckFingerprint = open.fingerprint
+    if (open.importInfo) deck.importInfo = { ...open.importInfo }
+    else delete deck.importInfo
     return deck
   }
 
@@ -271,6 +447,7 @@ export class DeckStore {
     return {
       file: open.filePath,
       rev: open.rev,
+      deckFingerprint: open.fingerprint,
       mtimeMs: onDisk,
       openedMtimeMs: open.mtimeMs,
       // 磁盘 mtime 与打开时记录的不一致 = 外部改过（保存过 / 被替换）
@@ -345,19 +522,41 @@ export class DeckStore {
     if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
       throw new DeckError('badRequest', 'patch must be an object')
     }
-    if (options.requestId !== undefined) {
-      const entry = this.contexts.get(options.requestId)
-      if (entry !== undefined && entry.payload.deckRev !== open.rev) {
-        throw new DeckError('staleRev', 'the document changed after the instruction was captured', {
-          requestedRev: entry.payload.deckRev,
-          currentRev: open.rev,
-        })
+    const contextEntry = options.requestId !== undefined ? this.contextEntry(options.requestId) : undefined
+    if (options.source === 'ai' && this.hasPendingRegion(open) && contextEntry?.payload.requiresApproval !== true) {
+      throw new DeckError('badRequest', '当前有待确认的区域请求，AI 只能提交需要用户确认的建议。')
+    }
+    if (contextEntry !== undefined) this.assertContextCurrent(contextEntry, { disk: contextEntry.payload.requiresApproval === true })
+    if (contextEntry?.payload.selectionMode === 'region') {
+      const allowed = new Set(contextEntry.payload.selectedIds)
+      for (const op of Array.isArray(patch.ops) ? patch.ops : []) {
+        const ids = op?.op === 'align' ? op.ids : [op?.id]
+        if (!Array.isArray(ids) || ids.length === 0 || ids.some(id => !allowed.has(id))) {
+          throw new DeckError('validationFailed', '建议只能修改框选区域内的授权元素。')
+        }
       }
     }
 
     let result
+    let batch
+    let writerPatch = patch
     try {
-      result = applyPatch(open.buffer, open.deck, open.filePath, patch, { dryRun: options.dryRun === true })
+      if (contextEntry?.payload.selectionMode === 'annotations') {
+        if (['discarded', 'stale', 'applied'].includes(contextEntry.proposal?.status)) throw new DeckError('staleRev', '此批次已结束，请重新发送。')
+        batch = prepareAnnotationsPatch(contextEntry.payload, open.deck, patch)
+        if (batch.issues.length) {
+          if (options.dryRun === true) return { applied: false, dryRun: true, status: 'blocked', pendingApproval: false, deck: null,
+            requestId: options.requestId, annotationResults: batch.annotationResults, issues: batch.issues, affectedSlideIds: batch.affectedSlideIds, slideIds: batch.affectedSlideIds }
+          return this.stageBlockedAnnotations(options.requestId, contextEntry, patch, batch)
+        }
+        writerPatch = batch.writerPatch
+      }
+      result = applyPatch(open.buffer, open.deck, open.filePath, writerPatch, { dryRun: options.dryRun === true })
+      if (batch) {
+        result.annotationResults = batch.annotationResults
+        result.affectedSlideIds = batch.affectedSlideIds
+        result.ops = result.ops.map((op, index) => ({ ...op, annotationId: batch.owners[index] }))
+      }
     } catch (error) {
       if (error && error.code === 'validationFailed') {
         throw new DeckError('validationFailed', error.message, error.details)
@@ -379,19 +578,36 @@ export class DeckStore {
         ops: result.ops ?? [],
         warnings: result.warnings ?? [],
         deck: null,
+        ...(batch ? { annotationResults: batch.annotationResults, issues: [], affectedSlideIds: batch.affectedSlideIds, slideIds: batch.affectedSlideIds } : {}),
       }
     }
     if ((result.changedIds ?? []).length === 0 && (result.ops ?? []).every(o => o.status === 'skipped')) {
       throw new DeckError('validationFailed', 'the patch changed nothing', { violations: result.ops ?? [] })
     }
 
+    if (contextEntry?.payload.requiresApproval === true) {
+      return this.stageProposal(options.requestId, contextEntry, patch, result)
+    }
+    return this.commitCandidate(open, Buffer.from(result.buffer), { ...result, summary }, { force: options.force === true })
+  }
+
+  /** Commit exactly the bytes that were validated and, for approval requests, previewed. */
+  async commitCandidate(open, nextBuffer, result, { force = false, strict = false } = {}) {
     const rev = open.rev + 1
-    const nextBuffer = Buffer.from(result.buffer)
+    const summary = result.summary
+    // A corrupt candidate must never replace the user's file.
+    readDeck(nextBuffer, open.filePath, rev)
+    const beforeBuffer = open.buffer
     // 落盘前确认磁盘上的文件没被外部程序改过（否则会静默覆盖别人的修改）。
-    if (options.force !== true) this.assertUnchangedOnDisk(open)
-    await writeAtomic(open.filePath, nextBuffer)
+    if (!force) this.assertUnchangedOnDisk(open)
+    await writeAtomic(open.filePath, nextBuffer, () => {
+      if (this.current !== open || open.buffer !== beforeBuffer) throw new DeckError('staleDeck', '保存期间文档已经切换，请重试。')
+      if (!force) this.assertUnchangedOnDisk(open)
+      if (strict) this.assertExactOnDisk(open, beforeBuffer)
+    })
     // 顺序：先写盘、再记历史。若历史写快照失败（磁盘满/权限），文件已经变了，
     // 内存状态必须跟着更新，否则后续 apply 会被 staleFile 永久卡住。
+    let historyWarning
     try {
       this.history.push({
         filePath: open.filePath,
@@ -405,10 +621,15 @@ export class DeckStore {
       // 尽力把内存状态同步到"已写盘"的事实，再报错让调用方知道历史不可用。
       open.buffer = nextBuffer
       open.mtimeMs = safeMtime(open.filePath)
+      this.history.reset(open.filePath, rev, 'saved without undo history')
       try { open.deck = readDeck(nextBuffer, open.filePath, rev) } catch { /* 保底 */ }
-      throw new DeckError('ioFailed', `patch 已写入文件，但撤销历史记录失败：${error.message}`, {
-        file: open.filePath, rev,
-      })
+      this.invalidateOldContexts(open)
+      if (!strict) {
+        throw new DeckError('ioFailed', `patch 已写入文件，但撤销历史记录失败：${error.message}`, {
+          file: open.filePath, rev,
+        })
+      }
+      historyWarning = { code: 'historyUnavailable', message: '文件已保存，但本次撤销历史无法记录，暂不能撤销此修改。' }
     }
     open.buffer = nextBuffer
     open.mtimeMs = safeMtime(open.filePath)
@@ -431,9 +652,12 @@ export class DeckStore {
       })
     }
     open.deck = deck
+    this.invalidateOldContexts(open)
     // 与 view() 保持一致：契约声明 Deck 顶层有 fileMtimeMs，
     // 但 apply 这里直接返回 readDeck 的结果，漏了它 → 客户端按契约读会拿到 undefined。
     deck.fileMtimeMs = open.mtimeMs
+    deck.deckFingerprint = open.fingerprint
+    if (open.importInfo) deck.importInfo = { ...open.importInfo }
     return {
       applied: true,
       dryRun: false,
@@ -441,28 +665,35 @@ export class DeckStore {
       summary,
       changedIds: result.changedIds ?? [],
       ops: result.ops ?? [],
-      warnings: result.warnings ?? [],
+      warnings: [...(result.warnings ?? []), ...(historyWarning ? [historyWarning] : [])],
+      ...(result.annotationResults ? { annotationResults: result.annotationResults, issues: result.issues ?? [], affectedSlideIds: result.affectedSlideIds ?? [], slideIds: result.affectedSlideIds ?? [] } : {}),
       deck,
     }
   }
 
   /** 撤销 steps 步。 */
-  async undo(steps = 1) {
+  async undo(steps = 1, options = {}) {
     const target = this.requireCurrent()
     return this.enqueueMutation(() => {
       if (this.current !== target) {
         throw new DeckError('staleDeck', '文档在排队期间被切换，本次撤销已放弃')
+      }
+      if (options.source === 'ai' && this.hasPendingRegion(target)) {
+        throw new DeckError('badRequest', '当前区域建议需要先在画布确认或取消，AI 不能直接撤销文件。')
       }
       return this.#restore('undo', steps, target)
     })
   }
 
   /** 重做 steps 步。 */
-  async redo(steps = 1) {
+  async redo(steps = 1, options = {}) {
     const target = this.requireCurrent()
     return this.enqueueMutation(() => {
       if (this.current !== target) {
         throw new DeckError('staleDeck', '文档在排队期间被切换，本次重做已放弃')
+      }
+      if (options.source === 'ai' && this.hasPendingRegion(target)) {
+        throw new DeckError('badRequest', '当前区域建议需要先在画布确认或取消，AI 不能直接重做文件。')
       }
       return this.#restore('redo', steps, target)
     })
@@ -487,14 +718,18 @@ export class DeckStore {
       )
     }
     const buffer = Buffer.from(outcome.buffer)
+    // Validate before replacing the document, even when the snapshot file exists.
+    const deck = readDeck(buffer, open.filePath, outcome.rev)
     await writeAtomic(open.filePath, buffer)
     open.buffer = buffer
     open.mtimeMs = safeMtime(open.filePath)
     // 游标只在**写盘成功之后**推进（history.undo/redo 现在是纯查询）。
     this.history.commitRestore(open.filePath, outcome.rev, outcome.cursorAfter)
-    const deck = readDeck(buffer, open.filePath, outcome.rev)
     open.deck = deck
+    this.invalidateOldContexts(open)
     deck.fileMtimeMs = open.mtimeMs
+    deck.deckFingerprint = open.fingerprint
+    if (open.importInfo) deck.importInfo = { ...open.importInfo }
     return deck
   }
 
@@ -502,6 +737,14 @@ export class DeckStore {
   historyStatus() {
     const open = this.requireCurrent()
     return this.history.status(open.filePath)
+  }
+
+  invalidateOldContexts(open, force = false) {
+    for (const entry of this.contexts.values()) {
+      if (entry.open !== open || (!force && entry.buffer === open.buffer)) continue
+      entry.buffer = null
+      if (entry.payload.requiresApproval === true && entry.proposal?.status !== 'applied') entry.proposal = { status: 'stale' }
+    }
   }
 
   /**
@@ -514,6 +757,7 @@ export class DeckStore {
   close() {
     const open = this.current
     if (open === null) return { closed: true, released: false }
+    this.invalidateOldContexts(open, true)
     try {
       this.history.forget(open.filePath)
     } catch { /* 清理失败不影响关闭 */ }
@@ -532,10 +776,16 @@ export class DeckStore {
     if (payload === null || typeof payload !== 'object') {
       throw new DeckError('badRequest', 'context must be an object')
     }
+    const open = this.current
+    if (['region', 'annotations'].includes(payload.selectionMode)) {
+      if (!open) throw new DeckError('noDeck', 'no presentation is open')
+      this.assertExactOnDisk(open)
+      if (payload.selectionMode === 'annotations' && Buffer.byteLength(JSON.stringify(payload), 'utf8') > 512 * 1024) throw new DeckError('badRequest', 'annotation context exceeds 512KiB')
+      payload = payload.selectionMode === 'annotations' ? canonicalAnnotationsContext(payload, open) : canonicalRegionContext(payload, open)
+    }
     const requestId = typeof payload.requestId === 'string' && payload.requestId !== ''
       ? payload.requestId
       : `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
-    const open = this.current
     // 单份上下文也要限大小：它包含选中元素的完整属性（可含表格单元格、文本段），
     // 64 条 × 128MB 的 body 上限足以吃光内存。这里只做成本极低的 JSON 体积检查。
     let sizeBytes = 0
@@ -548,6 +798,9 @@ export class DeckStore {
     if (sizeBytes > MAX_CONTEXT_BYTES) {
       throw new DeckError('badRequest', `context is too large (${sizeBytes} bytes; limit ${MAX_CONTEXT_BYTES})`)
     }
+    if (this.contexts.has(requestId)) throw new DeckError('badRequest', 'requestId is already in use')
+    // Snapshot the canonical values so caller-owned objects cannot alter authorization later.
+    payload = JSON.parse(JSON.stringify(payload))
     const entry = {
       payload: {
         ...payload,
@@ -557,19 +810,19 @@ export class DeckStore {
       },
       createdAt: Date.now(),
       consumed: false,
+      open,
+      buffer: open?.buffer,
     }
     this.#pruneContexts()
     this.contexts.set(requestId, entry)
-    return entry.payload
+    return JSON.parse(JSON.stringify(entry.payload))
   }
 
   /** 取回上下文（不消费）。 */
   getContext(requestId) {
-    const entry = this.contexts.get(requestId)
-    if (entry === undefined) {
-      throw new DeckError('notFound', `no canvas context for requestId ${requestId}`)
-    }
-    return { context: entry.payload, consumed: entry.consumed }
+    const entry = this.contextEntry(requestId)
+    if (['region', 'annotations'].includes(entry.payload.selectionMode)) this.assertContextCurrent(entry)
+    return { context: JSON.parse(JSON.stringify(entry.payload)), consumed: entry.consumed }
   }
 
   /** 取回并标记已消费（模型的第一次读取算消费，便于审计“AI 是否真的读了选区”）。 */
@@ -583,7 +836,7 @@ export class DeckStore {
   #pruneContexts() {
     const now = Date.now()
     for (const [id, entry] of this.contexts) {
-      if (now - entry.createdAt > CONTEXT_TTL_MS) this.contexts.delete(id)
+      if (now - entry.createdAt > CONTEXT_TTL_MS && entry.proposal?.status !== 'applied') this.contexts.delete(id)
     }
     while (this.contexts.size >= MAX_CONTEXTS) {
       const oldest = this.contexts.keys().next().value
@@ -594,14 +847,16 @@ export class DeckStore {
 }
 
 /** 原子写盘：同目录临时文件 + rename，避免半个文件。 */
-async function writeAtomic(filePath, buffer) {
+async function writeAtomic(filePath, buffer, beforeReplace) {
   const { writeFile, rename, unlink } = await import('node:fs/promises')
   const tmp = `${filePath}.dsh-ppt-${process.pid}-${Date.now().toString(36)}.tmp`
   try {
     await writeFile(tmp, buffer)
+    beforeReplace?.()
     await rename(tmp, filePath)
   } catch (error) {
     try { await unlink(tmp) } catch { /* temp file may not exist */ }
+    if (error instanceof DeckError) throw error
     throw new DeckError('ioFailed', `cannot write ${filePath}: ${error.message}`, { cause: String(error) })
   }
 }

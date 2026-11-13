@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { DeckError } from './deck-store.js'
+import { MAX_IMPORT_BYTES } from './import-copy.js'
 
 const PREFIX = '/dsh-ppt'
 // 请求体上限：原生文件对话框（<input type="file">）选中的 .pptx 以 base64 传进来
@@ -248,6 +249,11 @@ async function handleGet(name, url, res, store, bus, logger) {
       send(res, 200, { ok: true, value: store.getContext(requestId) })
       return
     }
+    case 'proposal': {
+      const requestId = url.searchParams.get('requestId') ?? ''
+      send(res, 200, { ok: true, value: store.proposalView(requestId) })
+      return
+    }
     case 'selftest': {
       const { runSelfTest } = await import('./selftest.js')
       send(res, 200, { ok: true, value: runSelfTest(store) })
@@ -289,10 +295,14 @@ async function handleGet(name, url, res, store, bus, logger) {
         send(res, 400, { ok: false, error: { code: 'badRequest', message: 'page must be an integer >= 1' } })
         return
       }
-      const open = store.requireCurrent()
-      const { loadPackage } = await import('./pptx-read.js')
+      const renderSource = store.renderSource({
+        requestId: url.searchParams.has('requestId') ? url.searchParams.get('requestId') : undefined,
+        file: url.searchParams.has('file') ? url.searchParams.get('file') : undefined,
+        rev: url.searchParams.has('rev') ? Number(url.searchParams.get('rev')) : undefined,
+        fingerprint: url.searchParams.has('fp') ? url.searchParams.get('fp') : undefined,
+      })
+      const { open, pkg } = renderSource
       const { renderSlidePng } = await import('./render.js')
-      const pkg = store.packageOf(open)
       if (!Number.isInteger(page) || page > pkg.slideParts.length) {
         send(res, 404, {
           ok: false,
@@ -301,7 +311,9 @@ async function handleGet(name, url, res, store, bus, logger) {
         return
       }
       // 串行化：排队执行，避免多个 soffice 抢同一个 profile。
-      const task = renderQueue.then(() => renderSlidePng({
+      const task = renderQueue.then(() => {
+        renderSource.validate()
+        return renderSlidePng({
         file: open.filePath,
         entries: pkg.entries,
         page,
@@ -312,14 +324,16 @@ async function handleGet(name, url, res, store, bus, logger) {
         // 原始压缩字节：暂存包写回时未修改的部件原样复制（省一次全包 deflate）
         rawOf: pkg.rawOf,
         logger,
-      }))
+        })
+      })
       renderQueue = task.then(() => undefined, () => undefined)
       const result = await task
+      renderSource.validate()
       res.writeHead(200, {
         'content-type': 'image/png',
         'content-length': String(result.buffer.length),
-        // 缓存键含源文件 mtime，所以可以让浏览器放心缓存一小段时间。
-        'cache-control': 'private, max-age=30',
+        // URL versions are advisory; the authoritative binding is checked on every request.
+        'cache-control': 'no-store',
       })
       res.end(result.buffer)
       return
@@ -347,17 +361,31 @@ async function handlePost(name, body, store, bus) {
     case 'files': {
       // 原生文件对话框选中的文稿：内容是 base64，写到托管目录再按路径打开。
       // 这是标准 DOM 下唯一可行的「打开文件」方式（File 不带本地路径）。
-      const entry = Array.isArray(body.files) ? body.files[0] : undefined
-      if (entry === undefined || typeof entry.content !== 'string' || entry.content === '') {
+      if (!Array.isArray(body.files) || body.files.length !== 1) throw new DeckError('badRequest', '一次只能导入一个 .pptx 文件。')
+      const entry = body.files[0]
+      if (entry === null || typeof entry !== 'object' || typeof entry.content !== 'string' || entry.content === '') {
         throw new DeckError('badRequest', 'files[0].content (base64) is required')
       }
-      const name = typeof entry.name === 'string' ? entry.name : 'picked.pptx'
-      if (!/\.pptx$/i.test(name)) {
-        throw new DeckError('badRequest', `only .pptx is supported (got ${name})`)
+      const name = entry.name === undefined ? 'upload.pptx' : entry.name
+      if (typeof name !== 'string' || !/\.pptx$/i.test(name)) {
+        throw new DeckError('badRequest', '当前仅支持 .pptx；旧版 .ppt 请先在 PowerPoint 中另存为 .pptx。')
       }
-      const bytes = Buffer.from(entry.content, 'base64')
-      if (bytes.length === 0) throw new DeckError('badRequest', 'decoded file is empty')
-      const deck = await store.openBytes(bytes, name)
+      const content = entry.content
+      // Reject oversize data before allocating its decoded copy. Base64 pad bits
+      // are checked directly so canonical validation does not re-encode 80MiB.
+      if (content.length > Math.ceil(MAX_IMPORT_BYTES / 3) * 4) throw new DeckError('badRequest', '导入文件不能超过 80 MiB。')
+      const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0
+      const data = padding ? content.slice(0, -padding) : content
+      const bytesLength = content.length / 4 * 3 - padding
+      if (content.length % 4 !== 0 || data === '' || /[^A-Za-z0-9+/]/.test(data) || bytesLength <= 0) throw new DeckError('badRequest', '文件内容编码无效，请重新拖入文件。')
+      if (bytesLength > MAX_IMPORT_BYTES) throw new DeckError('badRequest', '导入文件不能超过 80 MiB。')
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+      if ((padding === 2 && (alphabet.indexOf(data.at(-1)) & 15) !== 0) || (padding === 1 && (alphabet.indexOf(data.at(-1)) & 3) !== 0)) {
+        throw new DeckError('badRequest', '文件内容不是规范的 base64 编码。')
+      }
+      if (body.importId !== undefined && entry.importId !== undefined && body.importId !== entry.importId) throw new DeckError('badRequest', 'importId 不一致。')
+      const bytes = Buffer.from(content, 'base64')
+      const deck = await store.openBytes(bytes, name, { importId: body.importId ?? entry.importId })
       bus.emit({ type: 'deck-opened', file: deck.file, rev: deck.rev, picked: true })
       return deck
     }
@@ -367,7 +395,7 @@ async function handlePost(name, body, store, bus) {
     }
     case 'context': {
       const context = store.putContext(body)
-      bus.emit({ type: 'context', requestId: context.requestId, count: (body.selectedIds ?? []).length })
+      bus.emit({ type: 'context', requestId: context.requestId, count: (context.selectedIds ?? []).length })
       return { requestId: context.requestId, context }
     }
     case 'apply': {
@@ -376,10 +404,24 @@ async function handlePost(name, body, store, bus) {
         source: typeof body.source === 'string' ? body.source : 'user',
         requestId: typeof body.requestId === 'string' ? body.requestId : undefined,
       })
-      if (result.dryRun !== true) {
+      if (result.pendingApproval === true) {
+        bus.emit({ type: 'proposal-ready', requestId: result.requestId, summary: result.summary })
+      } else if (result.status === 'blocked') {
+        bus.emit({ type: 'proposal-blocked', requestId: result.requestId, issues: result.issues })
+      } else if (result.applied === true) {
         bus.emit({ type: 'applied', rev: result.rev, summary: result.summary, changedIds: result.changedIds })
       }
       return result
+    }
+    case 'confirm': {
+      if (typeof body.requestId !== 'string' || body.requestId === '') throw new DeckError('badRequest', 'requestId is required')
+      const result = await store.confirmProposal(body.requestId)
+      bus.emit({ type: 'applied', rev: result.rev, summary: result.summary, changedIds: result.changedIds, requestId: body.requestId })
+      return result
+    }
+    case 'discard': {
+      if (typeof body.requestId !== 'string' || body.requestId === '') throw new DeckError('badRequest', 'requestId is required')
+      return store.discardProposal(body.requestId)
     }
     case 'undo':
       return store.undo(body.steps)
@@ -495,6 +537,7 @@ const STATUS_BY_CODE = {
   staleFile: 409,
   // 排队期间文档被 /api/open 切走：本次写入已放弃（不能落到另一份文件上）
   staleDeck: 409,
+  importConflict: 409,
   // 来源不在白名单（CSRF 防护）
   forbiddenOrigin: 403,
   ioFailed: 500,

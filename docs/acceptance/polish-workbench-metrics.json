@@ -1,0 +1,19 @@
+{
+  "generatedAt": "2026-11-13T21:21:56.355Z",
+  "metrics": [
+    {
+      "pages": 100,
+      "objects": 5000,
+      "inputToDomP95": 9,
+      "inputToVisibleP95": 12.300000000745058,
+      "frameIntervalP95": 12.300000000745058,
+      "zoomDriftCssPx": 0.6613858110736892,
+      "samples": 60,
+      "dpr": 1,
+      "fixture": "benchmark-100x50.pptx",
+      "fixtureBytes": 208353,
+      "fixtureSha256": "c8e0c39080e4792d66bb34c366f6ae317dc6ceca3a466b5b46f7b7b8e3e06a04",
+      "backgroundRendererRequested": true
+    }
+  ]
+}

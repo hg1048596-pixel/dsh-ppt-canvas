@@ -185,6 +185,7 @@ function createFakeReact() {
       return hooks.states[key]
     },
   }
+  React.useLayoutEffect = React.useEffect
   return { React, hooks, reset, unmount: () => runCleanups(hooks) }
 }
 
@@ -204,6 +205,10 @@ function runCleanups(hooks) {
  * "Class constructor cannot be invoked without 'new'"。
  */
 function renderComponent(type, props) {
+  // NativeCanvas owns layout effects, pointer capture and per-component hooks;
+  // those are exercised by native-canvas/workbench-browser in real Chromium.
+  // This loader smoke harness deliberately keeps its chrome traversal shallow.
+  if (type.name === 'NativeCanvas') return fakeReact.React.createElement('div', { className: 'dsh-ppt-native-canvas' })
   if (typeof type === 'function' && type.prototype !== undefined && type.prototype.isReactComponent !== undefined) {
     const instance = new type(props)
     return instance.render()
@@ -490,10 +495,12 @@ step('client: apply 幂等（重复调用不抛，样式不重复注入）', () 
 
 step('client: 侧边栏按钮可渲染（含 wide 态）', () => {
   const entry = registrations.find(item => item.options.name === 'sidebar.footer.action')
-  const compact = renderComponent(entry.component, { wide: false })
+  const compact = resolveToHost(renderComponent(entry.component, { wide: false }))
   assert(compact !== null && compact.type === 'button', 'compact button renders')
-  const wide = renderComponent(entry.component, { wide: true })
+  const wide = resolveToHost(renderComponent(entry.component, { wide: true }))
   assert(wide !== null && wide.type === 'button', 'wide button renders')
+  assertEqual(typeof compact.props.onDrop, 'function', 'sidebar entry accepts a PPT file drop while the workbench is collapsed')
+  assertEqual(typeof wide.props.onDragOver, 'function', 'wide sidebar entry supports file drag admission')
 })
 
 function renderOverlay() {
@@ -562,33 +569,39 @@ step('client: 默认最小化为启动器按钮（不遮挡对话）', () => {
   assertEqual(exposedStore.get().open, false, '启动时画布必须是收起状态（不自动展开）')
 })
 
-step('client: 点启动器后渲染完整浮窗（拖动条 + 缩放把手 + 面板）', () => {
+step('client: 点启动器后默认展开完整工作台，画布不受浮窗把手干扰', () => {
   const rendered = openPanelViaLauncher()
   assert(rendered !== null && typeof rendered === 'object', 'open panel renders')
   const classes = collectClasses(rendered)
   assert(classes.some(name => name.includes('dsh-ppt-float')), `floating container rendered (got ${classes.slice(0, 8).join(' | ')})`)
-  assert(classes.some(name => name.includes('dsh-ppt-resize')), 'resize handle rendered')
+  assert(classes.some(name => name.includes('is-workbench')), 'workbench is the default expanded mode')
+  assert(!classes.some(name => name.includes('dsh-ppt-resize')), 'workbench does not expose floating resize handles')
   assert(classes.some(name => name.includes('dsh-ppt-panel')), 'panel body rendered')
-  assert(classes.some(name => name.includes('dsh-ppt-instruction')), 'instruction bar rendered')
+  assert(classes.some(name => name.includes('dsh-ppt-workspace-toolbar')), 'canvas toolbar rendered')
   assert(classes.some(name => name.includes('dsh-ppt-welcome')), 'welcome/empty state rendered when no deck is open')
 })
 
 step('client: 标题栏可拖动（带 is-draggable 且挂了 pointerdown）', () => {
+  exposedStore.set({ workspaceMode: 'floating' })
   const rendered = openPanelViaLauncher()
   const headers = []
-  collectElements(rendered, element => typeof element.props?.className === 'string' && element.props.className.includes('dsh-ppt-header'), headers)
+  collectElements(rendered, element => typeof element.props?.className === 'string' && element.props.className.includes('dsh-ppt-workspace-header'), headers)
   assert(headers.length > 0, 'header rendered')
   assert(headers[0].props.className.includes('is-draggable'), 'header must be draggable')
   assertEqual(typeof headers[0].props.onPointerDown, 'function', 'header must handle pointerdown for dragging')
+  assert(collectClasses(rendered).some(name => name.includes('dsh-ppt-resize')), 'floating mode retains its resize handle')
+  exposedStore.set({ workspaceMode: 'workbench' })
 })
 
 step('client: 无会话 / 未选中时发送按钮禁用', () => {
+  exposedStore.set({ deck: makeDeck(0), rightTab: 'annotations' })
   const rendered = openPanelViaLauncher()
   const buttons = []
   collectElements(rendered, element => element.type === 'button', buttons)
-  const send = buttons.find(button => button.props?.children === '发送给 AI')
+  const send = buttons.find(button => button.props?.['data-testid'] === 'send-annotations')
   assert(send !== undefined, `send button renders (buttons: ${buttons.map(b => JSON.stringify(b.props.children)).join(', ')})`)
   assertEqual(send.props.disabled, true, 'send must be disabled with no elements selected')
+  exposedStore.set({ deck: null })
 })
 
 step('client: 面板里已经没有「独立窗口」入口（功能已移除）', () => {
@@ -600,20 +613,14 @@ step('client: 面板里已经没有「独立窗口」入口（功能已移除）
   assert(!bundleSource.includes('api/window'), 'the client must not call the removed window API')
 })
 
-step('client: 拖拽打开 —— Electron 的 file.path 可识别', () => {
-  const app = factoryResult.__app ?? null
-  void app
-  // extractDroppedPath 只存在于 app 实例上；用 bundle 里的函数做等价断言：
-  // 这里直接构造两个 dataTransfer 形态，验证识别规则（与实现同源，见 client/app.js）。
-  const makeEvent = (transfer) => ({ dataTransfer: transfer })
-  // 通过 shell.overlay 组件暴露的路径不可用，因此用间接方式：读取 bundle 文本里的判定规则。
-  assert(bundleSource.includes("typeof file.path === 'string'"), 'Electron file.path is handled')
-  assert(bundleSource.includes("text/uri-list"), 'uri-list is handled')
-  assert(bundleSource.includes('^[a-zA-Z]:[\\\\/]') || bundleSource.includes('[a-zA-Z]:[\\\\/]'), 'windows absolute path is handled')
-  assert(bundleSource.includes('file://'), 'file:// URIs are handled')
-  assert(bundleSource.includes('dsh-ppt-drop'), 'a drag overlay exists')
-  assert(bundleSource.includes('onDragEnter') && bundleSource.includes('onDrop'), 'drag handlers are wired')
-  void makeEvent
+step('client: 拖拽打开 —— Electron 的 file.path 与文件 URI 可识别', () => {
+  const legacy = app.extractDroppedPath({ dataTransfer: { files: [{ name: '报告.pptx', path: 'C:/工作/报告.pptx', size: 20 }], getData: () => '' } })
+  assertEqual(legacy.path, 'C:/工作/报告.pptx', 'legacy Electron paths remain usable')
+  const uri = app.extractDroppedPath({ dataTransfer: { files: [], getData: type => type === 'text/uri-list' ? 'file:///C:/Work/Deck%20One.pptx' : '' } })
+  assertEqual(uri.path, 'C:/Work/Deck One.pptx', 'file URL decoding is actual behavior')
+  assert(bundleSource.includes('__DSH_HOST_PATHS__'), 'current host file-path bridge is wired')
+  assert(bundleSource.includes('readAsDataURL'), 'real File contents provide the pathless fallback')
+  assert(bundleSource.includes('useDropSurface'), 'launcher and workspace share drop handlers')
 })
 
 step('client: 使用到的注入服务都在 inject 列表里', () => {
@@ -662,8 +669,8 @@ step('client: AI 思考/回复面板能渲染（多种状态都不抛错）', ()
   // 整棵面板树太深（收集器有 depth 上限），所以这里**单独渲染 AiPane 组件**，
   // 这足以让任何未声明标识符以异常暴露。
   openPanelViaLauncher()
-  const pane = findComponent(renderFloating(), 'AiPane')
-  assert(pane !== null, 'the AI pane component is part of the panel tree')
+  const pane = { type: app.__forTests.AiPane }
+  assert(typeof pane.type === 'function', 'legacy chat diagnostics remain available without occupying canvas space')
 
   const render = (ai, aiCollapsed = false) => {
     const tree = renderComponent(pane.type, {
@@ -721,24 +728,34 @@ step('client: 会话菜单能渲染（打开菜单不抛错）', () => {
   // 回归：菜单曾经引用了只在 Panel 里定义的 availableSessions，
   // 点开会话按钮时 ReferenceError → 整个客户端崩溃、页面白屏。
   // 这里把菜单打开并渲染一遍，任何未声明标识符都会以异常形式暴露。
-  const opened = openPanelViaLauncher()
-  exposedStore.set(current => ({ ...current, sessionMenuOpen: true, sessionId: 'session-9' }))
-  let rendered
-  let failure = null
-  try {
-    rendered = renderFloating()
-    app.__forTests.renderToTag(rendered)
-  } catch (error) {
-    failure = error
-  }
-  assert(failure === null, `opening the session menu must not throw: ${failure?.message ?? ''}`)
+  openPanelViaLauncher()
+  const header = findComponent(renderFloating(), 'Header')
+  assert(header, 'workspace header exists')
+  const previousHooks = fakeReact.hooks.states
+  fakeReact.hooks.states = []
+  fakeReact.reset()
+  const closed = renderComponent(header.type, header.props)
+  const triggers = []
+  walk(closed, element => { if (element.props?.['aria-label'] === '更多操作') triggers.push(element) })
+  assertEqual(triggers.length, 1, 'one more-menu trigger')
+  triggers[0].props.onClick()
+  fakeReact.reset()
+  const rootMenu = renderComponent(header.type, header.props)
+  const sessionMenus = []
+  walk(rootMenu, element => { if (element.props?.['data-submenu'] === 'ai') sessionMenus.push(element) })
+  assertEqual(sessionMenus.length, 1, 'one AI connection submenu')
+  sessionMenus[0].props.onClick()
+  fakeReact.reset()
+  const rendered = renderComponent(header.type, header.props)
   const texts = []
   collectElements(rendered, element => typeof element.props?.children === 'string', texts)
   const joined = texts.map(element => element.props.children).join(' | ')
-  assert(joined.includes('连接到会话'), 'the session menu title renders')
-  assert(joined.includes('连接到最近会话'), 'the connect entry renders')
-  exposedStore.set(current => ({ ...current, sessionMenuOpen: false, sessionId: '' }))
-  void opened
+  const menus = []
+  walk(rendered, element => { if (element.props?.role === 'menu') menus.push(element) })
+  assertEqual(menus[0]?.props?.['aria-label'], 'AI 连接', 'the session submenu renders with its title')
+  assert(joined.includes('连接最近的会话'), 'the connect entry renders')
+  runCleanups(fakeReact.hooks)
+  fakeReact.hooks.states = previousHooks
 })
 
 /** 一份最小但结构完整的 deck，供轮询/发送等需要文档的逻辑使用。 */
@@ -945,6 +962,7 @@ step('client: 就地编辑失焦提交 setText，内容没变则不发请求', a
     slideIndex: 0,
     zoom: 1,
     editingId: 's1:1',
+    selectionTool: 'region',
     editCaret: { x: 30, y: 20 },
     log: [],
   }))
@@ -973,7 +991,7 @@ step('client: 就地编辑失焦提交 setText，内容没变则不发请求', a
   await scheduler.flush(1)
   assertEqual(applies.length, countAfterFirst, '内容没变时不应再发 apply（避免白写盘）')
 
-  exposedStore.set(current => ({ ...current, deck: null, editingId: null, editCaret: null, log: [] }))
+  exposedStore.set(current => ({ ...current, deck: null, editingId: null, selectionTool: 'select', editCaret: null, log: [] }))
   fetchHandler = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, value: { rev: 0, canUndo: false, canRedo: false, entries: [] } }) })
 })
 

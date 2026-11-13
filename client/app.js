@@ -37,6 +37,7 @@ function createPptApp(options) {
   const doc = options.document ?? globalThis.document
   const win = options.window ?? globalThis.window
   const h = React.createElement
+  const fileImport = createPptImport({ React, win, doc })
   const API = options.apiBase ?? '/dsh-ppt/api'
   // 只支持面板模式（独立窗口模式已随功能移除）
   const STORAGE_KEY = options.storageKey ?? 'dsh_ppt_canvas_v1'
@@ -55,6 +56,7 @@ function createPptApp(options) {
   const aiSnapshot = typeof options.aiSnapshot === 'function' ? options.aiSnapshot : null
   /** 已连接的会话 id（面板状态，存 localStorage 持久化）。 */
   const sessionIdRef = { current: undefined }
+  let activeActions = null
 
   async function ensureInWorkspace(sessionId) {
     if (attachToWorkspace === null) return
@@ -223,10 +225,70 @@ function createPptApp(options) {
    */
   let renderTokenValue = ''
 
-  function renderUrl({ page, width, rev }) {
+  function renderUrl({ page, width, rev, file, requestId, fingerprint }) {
     const base = channelChoice === 'standalone' ? STANDALONE : API
-    const query = `page=${page}&w=${width}&rev=${rev}${renderTokenValue === '' ? '' : `&t=${encodeURIComponent(renderTokenValue)}`}`
+    const query = `page=${page}&w=${width}&rev=${rev}${file ? `&file=${encodeURIComponent(file)}` : ''}${requestId ? `&requestId=${encodeURIComponent(requestId)}` : ''}${fingerprint ? `&fp=${encodeURIComponent(fingerprint)}` : ''}${renderTokenValue === '' ? '' : `&t=${encodeURIComponent(renderTokenValue)}`}`
     return `${base}/render?${query}`
+  }
+
+  // All region geometry uses unscaled slide pixels, independently of zoom or DPI.
+  function normalizeRegion(start, end, width, height) {
+    const x1 = clamp(start.x, 0, width)
+    const y1 = clamp(start.y, 0, height)
+    const x2 = clamp(end.x, 0, width)
+    const y2 = clamp(end.y, 0, height)
+    return { x: px(Math.min(x1, x2)), y: px(Math.min(y1, y2)), w: px(Math.abs(x2 - x1)), h: px(Math.abs(y2 - y1)) }
+  }
+
+  async function captureRegionScreenshot(deck, slideIndex, region) {
+    const status = await callApi('status')
+    if (status.file !== deck.file || status.rev !== deck.rev || status.changed || (deck.deckFingerprint && deck.deckFingerprint !== status.deckFingerprint)) {
+      throw apiError('staleRev', '截图前文稿已发生变化，请重载后重新框选')
+    }
+    renderTokenValue = status.renderToken ?? ''
+    const scale = Math.min(2, 1600 / Math.max(deck.slideWidth, deck.slideHeight))
+    const width = Math.max(320, Math.round(deck.slideWidth * scale))
+    const controller = new win.AbortController()
+    const cancelTimeout = timeout(() => controller.abort(), 65000)
+    let objectUrl = null
+    try {
+      const response = await win.fetch(renderUrl({ page: slideIndex + 1, width, rev: deck.rev, file: deck.file, fingerprint: status.deckFingerprint }), { signal: controller.signal, cache: 'no-store' })
+      if (!response.ok || !(response.headers.get('content-type') ?? '').startsWith('image/png')) {
+        let failure = null
+        try { failure = await response.json() } catch { /* retain the actionable fallback */ }
+        throw apiError(failure?.error?.code ?? 'captureFailed', failure?.error?.message ?? '无法生成 PPT 截图，请检查 LibreOffice 渲染组件后重试')
+      }
+      objectUrl = win.URL.createObjectURL(await response.blob())
+      const image = new win.Image()
+      await new Promise((resolve, reject) => {
+        image.onload = resolve
+        image.onerror = () => reject(apiError('captureFailed', 'PPT 截图加载失败，未发送指令'))
+        controller.signal.addEventListener('abort', () => reject(apiError('captureFailed', 'PPT 截图超时，请重试')), { once: true })
+        image.src = objectUrl
+      })
+      const canvas = doc.createElement('canvas')
+      canvas.width = image.naturalWidth
+      canvas.height = image.naturalHeight
+      const ctx = canvas.getContext('2d')
+      if (ctx === null) throw apiError('captureFailed', '当前环境无法生成带框截图')
+      ctx.drawImage(image, 0, 0)
+      const sx = canvas.width / deck.slideWidth
+      const sy = canvas.height / deck.slideHeight
+      const box = { x: px(region.x * sx), y: px(region.y * sy), w: px(region.w * sx), h: px(region.h * sy) }
+      const line = Math.max(2, Math.round(canvas.width / 600))
+      ctx.fillStyle = 'rgba(239,68,68,0.08)'
+      ctx.fillRect(box.x, box.y, box.w, box.h)
+      ctx.strokeStyle = '#EF4444'
+      ctx.lineWidth = line
+      // Inset by half a stroke so a selection on the slide edge stays visible.
+      ctx.strokeRect(box.x + line / 2, box.y + line / 2, Math.max(0, box.w - line), Math.max(0, box.h - line))
+      const data = canvas.toDataURL('image/png').split(',')[1]
+      if (!data || data.length > 8 * 1024 * 1024) throw apiError('captureFailed', '截图过大，请使用较小的文稿图片后重试')
+      return { data, mime: 'image/png', width: canvas.width, height: canvas.height, region: box, renderedBy: 'libreoffice', deckFingerprint: status.deckFingerprint }
+    } finally {
+      cancelTimeout()
+      if (objectUrl !== null) win.URL.revokeObjectURL(objectUrl)
+    }
   }
 
   const ERROR_HINT = {
@@ -261,49 +323,7 @@ function createPptApp(options) {
    * @returns {{path: string, name: string, from: string} | null}
    */
   function extractDroppedPath(event) {
-    const transfer = event?.dataTransfer
-    if (transfer === null || transfer === undefined) return null
-
-    const files = transfer.files
-    let name = ''
-    if (files !== null && files !== undefined && files.length > 0) {
-      const file = files[0]
-      name = file.name ?? ''
-      // Electron 的 File 对象带绝对路径（标准浏览器里是 undefined）。
-      if (typeof file.path === 'string' && file.path !== '') {
-        return { path: file.path, name, from: 'file.path' }
-      }
-    }
-
-    const looksLikePath = (value) => {
-      if (typeof value !== 'string' || value === '') return null
-      const text = value.trim().split(/\r?\n/)[0].trim()
-      if (text === '') return null
-      if (/^file:\/\//i.test(text)) {
-        try {
-          const url = new URL(text)
-          // Windows 下 pathname 是 /D:/dir/file.pptx，去掉前导斜杠。
-          let path = decodeURIComponent(url.pathname)
-          if (/^\/[a-zA-Z]:/.test(path)) path = path.slice(1)
-          return path
-        } catch {
-          return null
-        }
-      }
-      // Windows 绝对路径（拖拽时很多环境会以 text/plain 给出）
-      if (/^[a-zA-Z]:[\\/]/.test(text)) return text
-      // UNC 路径
-      if (/^\\\\[^\\]+\\/.test(text)) return text
-      return null
-    }
-
-    for (const type of ['text/uri-list', 'text/plain', 'application/x-moz-file']) {
-      let raw = null
-      try { raw = transfer.getData(type) } catch { raw = null }
-      const path = looksLikePath(raw)
-      if (path !== null) return { path, name, from: type }
-    }
-    return null
+    return fileImport.extractDroppedPath(event)
   }
 
   function looksLikePptx(path) {
@@ -366,6 +386,19 @@ function createPptApp(options) {
       hoverId: null,
       zoom: typeof prefs.zoom === 'number' ? prefs.zoom : 1,
       marquee: null,
+      selectionTool: 'select',
+      workspaceMode: 'workbench',
+      rightTab: 'properties', rightOpen: true,
+      annotations: [], nextAnnotationNumber: 1, annotationArchives: [],
+      annotationBatch: null, activeAnnotationId: null, editingAnnotationId: null,
+      annotationFocusRequest: null, annotationEditorPlacement: 'canvas', annotationEditorSelection: null,
+      reanchorAnnotationId: null, deletedAnnotation: null, previewMode: 'after',
+      diagnosticsOpen: false, draftStorageError: null,
+      pageViews: {}, canvasCommand: null,
+      region: null,
+      regionCapture: null,
+      proposal: null,
+      aiPhase: '',
       // 正在就地编辑文字的形状 id（null = 没有在编辑）；editCaret = 打开编辑时的
       // 点击点（幻灯片坐标），用于把光标放到用户点的行上（原生 PPT 手感）。
       editingId: null,
@@ -391,6 +424,8 @@ function createPptApp(options) {
       pathDraft: prefs.lastDir ?? '',
       dragDepth: 0,
       dropHint: null,
+      pendingImport: null,
+      importRetry: null,
       history: { rev: 0, canUndo: false, canRedo: false },
       maximized: false,
       // DOM 桥接：提交后立即用 DOM 渲染显示新内容，新 PNG 加载完（onLoad）自动
@@ -470,11 +505,19 @@ function createPptApp(options) {
     if (geometry.flipH || geometry.flipV) {
       const scaleX = geometry.flipH ? -1 : 1
       const scaleY = geometry.flipV ? -1 : 1
-      const rotate = Number.isFinite(geometry.rotation) && geometry.rotation !== 0 ? ` rotate(${px(geometry.rotation)}deg)` : ''
-      style.transform = `scale(${scaleX}, ${scaleY})${rotate}`
+      const rotate = Number.isFinite(geometry.rotation) && geometry.rotation !== 0 ? `rotate(${px(geometry.rotation)}deg) ` : ''
+      style.transform = `${rotate}scale(${scaleX}, ${scaleY})`
     }
     const radius = shape.style ? shape.style.cornerRadius : 0
     if (Number.isFinite(radius) && radius > 0) style.borderRadius = `${px(radius)}px`
+    // Use the parsed object appearance in both thumbnails and live previews.
+    // Lines and table cells draw their own borders; avoid a second rectangle.
+    if (shape.kind !== 'line' && !['triangle', 'rtTriangle', 'diamond'].includes(shape.style?.prst)) {
+      const fill = fillStyle(shape.style)
+      if (fill !== null) style.background = fill
+      const preset = shape.style?.prst
+      if (preset === 'ellipse') style.borderRadius = '50%'
+    }
 
     const classes = ['dsh-ppt-el', `kind-${shape.kind}`]
     if (selected) classes.push('is-selected')
@@ -514,8 +557,37 @@ function createPptApp(options) {
     }))]
   }
 
+  let geometryPaintId = 0
   function renderShapeBody(shape) {
     const children = []
+    const preset = shape.style?.prst
+    if (shape.kind !== 'line' && shape.kind !== 'table' && !['triangle', 'rtTriangle', 'diamond'].includes(preset) && shape.style?.line && shape.style.line.type !== 'none') {
+      const { w, h: height } = shape.geometry, line = shape.style.line
+      const radius = preset === 'ellipse' || preset === 'oval' ? Math.min(w, height) / 2 : shape.style.cornerRadius ?? 0
+      children.push(h('svg', { key: 'stroke', className: 'dsh-ppt-shape-stroke', width: Math.max(1, w), height: Math.max(1, height),
+        style: { position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none', zIndex: 2 }, 'aria-hidden': true },
+        h(preset === 'ellipse' || preset === 'oval' ? 'ellipse' : 'rect', {
+          ...(preset === 'ellipse' || preset === 'oval' ? { cx: w / 2, cy: height / 2, rx: w / 2, ry: height / 2 } : { x: 0, y: 0, width: w, height, rx: radius }),
+          fill: 'none', stroke: line.color ?? 'none', strokeWidth: line.width ?? 1, strokeOpacity: line.alpha ?? 1,
+          strokeDasharray: /dot/i.test(line.dash ?? '') ? '1 3' : /dash/i.test(line.dash ?? '') ? '6 4' : undefined })))
+    }
+    if (['triangle', 'rtTriangle', 'diamond'].includes(preset)) {
+      const { w, h: height } = shape.geometry
+      const points = preset === 'diamond' ? `${w / 2},0 ${w},${height / 2} ${w / 2},${height} 0,${height / 2}`
+        : preset === 'rtTriangle' ? `0,0 ${w},${height} 0,${height}` : `${w / 2},0 ${w},${height} 0,${height}`
+      const fill = shape.style.fill ?? {}, line = shape.style.line
+      const id = `ppt-shape-fill-${++geometryPaintId}`
+      const angle = (fill.gradient?.angle ?? 90) * Math.PI / 180
+      const gradient = fill.type === 'gradient' && fill.gradient?.stops?.length
+      children.push(h('svg', { key: 'geometry', width: Math.max(1, w), height: Math.max(1, height),
+        style: { position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none' }, 'aria-hidden': true },
+        gradient ? h('defs', null, h('linearGradient', { id, x1: .5 - Math.cos(angle) / 2, y1: .5 - Math.sin(angle) / 2,
+          x2: .5 + Math.cos(angle) / 2, y2: .5 + Math.sin(angle) / 2 },
+          gradientStops(fill).map((stop, index) => h('stop', { key: index, offset: stop.pos, stopColor: stop.color, stopOpacity: stop.alpha ?? 1 })))) : null,
+        h('polygon', { points, fill: gradient ? `url(#${id})` : fill.type === 'solid' ? fill.color : 'none', fillOpacity: gradient ? 1 : fill.alpha ?? 1,
+          stroke: line?.color ?? 'none', strokeWidth: line?.width ?? 0, strokeOpacity: line?.alpha ?? 1,
+          strokeDasharray: /dot/i.test(line?.dash ?? '') ? '1 3' : /dash/i.test(line?.dash ?? '') ? '6 4' : undefined })))
+    }
 
     if (shape.kind === 'image' && shape.image !== null && shape.image !== undefined) {
       const crop = shape.image.crop ?? { l: 0, t: 0, r: 0, b: 0 }
@@ -555,32 +627,20 @@ function createPptApp(options) {
           },
         }))
       }
-      const fillColor = shape.style?.fill
-      if (fillColor && fillColor.type === 'solid' && /^#[0-9a-fA-F]{6}$/.test(fillColor.color ?? '')) {
-        children.unshift(h('div', { key: 'imfill', className: 'dsh-ppt-imfill', style: { background: fillColor.color } }))
-      }
       return children
     }
 
     if (shape.kind === 'line') {
       const { w, h: height } = shape.geometry
-      const angle = Math.atan2(height, w) * 180 / Math.PI
-      const length = Math.sqrt(w * w + height * height)
       const line = shape.style?.line ?? { color: '#000000', width: 1, dash: 'solid' }
-      children.push(h('div', {
+      children.push(h('svg', {
         key: 'line',
         className: 'dsh-ppt-line',
-        style: {
-          position: 'absolute',
-          left: '0',
-          top: '50%',
-          width: `${px(length)}px`,
-          height: `${px(Math.max(1, line.width ?? 1))}px`,
-          background: line.color ?? '#000000',
-          transform: `rotate(${px(angle)}deg)`,
-          transformOrigin: '0 50%',
-        },
-      }))
+        width: Math.max(1, w), height: Math.max(1, height),
+        style: { position: 'absolute', left: 0, top: 0, overflow: 'visible' },
+      }, h('line', { x1: 0, y1: 0, x2: w, y2: height, stroke: line.color ?? '#000000',
+        strokeWidth: line.width ?? 1, strokeOpacity: line.alpha ?? 1,
+        strokeDasharray: /dot/i.test(line.dash ?? '') ? '1 3' : /dash/i.test(line.dash ?? '') ? '6 4' : undefined })))
       return children
     }
 
@@ -608,20 +668,47 @@ function createPptApp(options) {
     return children
   }
 
+  function gradientStops(fill) {
+    const source = (fill.gradient?.stops ?? []).filter(stop => /^#[0-9a-fA-F]{6}$/.test(stop.color ?? ''))
+      .map(stop => ({ ...stop, pos: clamp(stop.pos ?? 0, 0, 1), alpha: stop.alpha ?? stop.opacity ?? 1 })).sort((a, b) => a.pos - b.pos)
+    const result = []
+    for (let index = 0; index < source.length; index++) {
+      const start = source[index], end = source[index + 1]
+      result.push(start)
+      // DrawingML interpolates color and opacity independently. Short segments
+      // preserve that appearance in the browser's premultiplied interpolation.
+      if (!end || start.alpha === end.alpha || end.pos <= start.pos) continue
+      const a = parseInt(start.color.slice(1), 16), b = parseInt(end.color.slice(1), 16)
+      for (let step = 1; step < 16; step++) {
+        const t = step / 16
+        const color = [16, 8, 0].map(shift => Math.round(((a >> shift) & 255) * (1 - t) + ((b >> shift) & 255) * t).toString(16).padStart(2, '0')).join('')
+        result.push({ pos: start.pos + (end.pos - start.pos) * t, color: `#${color}`, alpha: start.alpha + (end.alpha - start.alpha) * t })
+      }
+    }
+    return result
+  }
   function fillStyle(style) {
     const fill = style?.fill
     if (fill === null || fill === undefined) return null
-    if (fill.type === 'solid' && /^#[0-9a-fA-F]{6}$/.test(fill.color ?? '')) return fill.color
+    const color = (value, alpha) => {
+      if (!Number.isFinite(alpha) || alpha >= 1) return value
+      const n = parseInt(value.slice(1), 16)
+      return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${clamp(alpha, 0, 1)})`
+    }
+    if (fill.type === 'solid' && /^#[0-9a-fA-F]{6}$/.test(fill.color ?? '')) return color(fill.color, fill.alpha ?? fill.opacity)
     if (fill.type === 'none') return 'transparent'
     if (fill.type === 'gradient' && fill.gradient !== null && fill.gradient !== undefined) {
-      const stops = (fill.gradient.stops ?? [])
-        .filter(stop => /^#[0-9a-fA-F]{6}$/.test(stop.color ?? ''))
-        .map(stop => `${stop.color} ${px(clamp(stop.pos ?? 0, 0, 1) * 100)}%`)
+      const stops = gradientStops(fill)
+        .map(stop => `${color(stop.color, stop.alpha ?? stop.opacity)} ${px(clamp(stop.pos ?? 0, 0, 1) * 100)}%`)
       if (stops.length >= 2) {
         const angle = Number.isFinite(fill.gradient.angle) ? fill.gradient.angle : 90
-        return `linear-gradient(${px(angle)}deg, ${stops.join(', ')})`
+        // DrawingML starts at the positive X axis; CSS starts pointing up.
+        return `linear-gradient(${px(angle + 90)}deg, ${stops.join(', ')})`
       }
-      if (stops.length === 1) return stops[0].split(' ')[0]
+      if (stops.length === 1) {
+        const stop = fill.gradient.stops.find(item => /^#[0-9a-fA-F]{6}$/.test(item.color ?? ''))
+        return color(stop.color, stop.alpha ?? stop.opacity)
+      }
     }
     return null
   }
@@ -629,8 +716,13 @@ function createPptApp(options) {
   function borderStyle(style) {
     const line = style?.line
     if (line === null || line === undefined) return null
+    if (line.type === 'none' || line.color === 'none' || line.width === 0) return 'none'
     const width = Math.max(0.5, Number.isFinite(line.width) ? line.width : 1)
-    const color = /^#[0-9a-fA-F]{6}$/.test(line.color ?? '') ? line.color : 'rgba(128,128,128,.6)'
+    let color = /^#[0-9a-fA-F]{6}$/.test(line.color ?? '') ? line.color : 'rgba(128,128,128,.6)'
+    if (Number.isFinite(line.alpha) && /^#/.test(color)) {
+      const n = parseInt(color.slice(1), 16)
+      color = `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${clamp(line.alpha, 0, 1)})`
+    }
     const dash = line.dash === 'dash' || line.dash === 'sysDash' || line.dash === 'lgDash' ? 'dashed'
       : line.dash === 'dot' || line.dash === 'sysDot' ? 'dotted'
         : 'solid'
@@ -693,8 +785,10 @@ function createPptApp(options) {
     const dominant = dominantRunStyle(shape)
     const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
     const fontSizeSlide = text.fontSize ?? dominant.fontSize ?? 18
+    const paragraph = text.paragraphs?.find(p => p.runs?.some(run => run.text)) ?? text.paragraphs?.[0]
     const linesCount = String(text.plain ?? '').split('\n').length
-    const lineHeight = fontSizeSlide * 1.2
+    const lineRatio = Number.isFinite(paragraph?.lnSpc) ? (paragraph.lnSpcIsPx ? paragraph.lnSpc / fontSizeSlide : paragraph.lnSpc) : 1.2
+    const lineHeight = fontSizeSlide * lineRatio
     // 垂直锚点补偿：middle/bottom 锚点的框，文字实际渲染在中/下部，
     // 编辑器若从顶部排会和底图错位 —— 按行数×行高把首行推到对应位置。
     const innerH = Math.max(0, geometry.h - insets.top - insets.bottom)
@@ -702,9 +796,10 @@ function createPptApp(options) {
     let anchorPad = 0
     if (text.anchor === 'middle') anchorPad = Math.max(0, (innerH - textBlock) / 2)
     else if (text.anchor === 'bottom') anchorPad = Math.max(0, innerH - textBlock)
-    // 编辑器底色：形状有纯色填充就用它（与底图连续）；否则半透明白盖住旧文字
-    const fill = shape.style?.fill?.color
-    const background = typeof fill === 'string' && /^#[0-9a-fA-F]{6}$/.test(fill) ? fill : 'rgba(255,255,255,0.92)'
+    // The native canvas hides the old object while editing. A transparent box
+    // therefore keeps the slide background, including gradients, intact.
+    const background = fillStyle(shape.style) ?? 'transparent'
+    const run = paragraph?.runs?.find(item => item.text) ?? {}
     const style = {
       position: 'absolute',
       left: `${px(geometry.x * z)}px`,
@@ -715,11 +810,11 @@ function createPptApp(options) {
       padding: `${px((insets.top + anchorPad) * z)}px ${px(insets.right * z)}px ${px(insets.bottom * z)}px ${px(insets.left * z)}px`,
       color: text.color ?? dominant.color ?? '#111111',
       fontSize: `${px(fontSizeSlide * z)}px`,
-      fontWeight: text.bold === true ? 700 : 400,
-      fontStyle: text.italic === true ? 'italic' : 'normal',
-      fontFamily: text.fontFamily ?? 'inherit',
-      textAlign: alignToCss(text.align),
-      lineHeight: 1.2,
+      fontWeight: (text.bold ?? run.bold) === true ? 700 : 400,
+      fontStyle: (text.italic ?? run.italic) === true ? 'italic' : 'normal',
+      fontFamily: text.fontFamily ?? run.fontFamily ?? 'inherit',
+      textAlign: alignToCss(paragraph?.align ?? text.align),
+      lineHeight: lineRatio,
       whiteSpace: 'pre-wrap',
       wordBreak: 'break-word',
       overflow: 'hidden',
@@ -740,6 +835,7 @@ function createPptApp(options) {
     const insets = text.insets ?? { left: 9.6, top: 4.8, right: 9.6, bottom: 4.8 }
     const anchor = text.anchor ?? 'top'
     const container = {
+      position: 'relative',
       width: '100%',
       height: '100%',
       display: 'flex',
@@ -890,14 +986,19 @@ function createPptApp(options) {
 
   // ------------------------------------------------------------------ 画布交互
 
-  function CanvasPane(props) {
+  function LegacyCanvasPane(props) {
     const { store, state, deck, slide, actions } = props
     const hostRef = React.useRef(null)
     const wrapRef = React.useRef(null)
     const dragRef = React.useRef(null)
+    const regionCleanupRef = React.useRef(null)
     const slideW = deck.slideWidth
     const slideH = deck.slideHeight
     const zoom = state.zoom
+    React.useEffect(() => () => {
+      regionCleanupRef.current?.()
+      regionCleanupRef.current = null
+    }, [slide.id, deck.file, zoom, state.selectionTool])
     const width = slideW * zoom
     const height = slideH * zoom
     // 拖动移动的手势预览：{ ids: [...], dx, dy }（幻灯片 px）。松手才提交 move op。
@@ -985,7 +1086,7 @@ function createPptApp(options) {
     React.useEffect(() => { setRenderFailed(false) }, [slide.id, deck.rev])
     const slideNumber = deck.slides.indexOf(slide) + 1
     const rendered = renderMode === 'fitted' && typeof renderUrl === 'function'
-      ? renderUrl({ page: slideNumber, width: Math.round(Math.max(960, slideW * 2)), rev: deck.rev })
+      ? renderUrl({ page: slideNumber, width: Math.round(Math.max(960, slideW * 2)), rev: deck.rev, file: deck.file, fingerprint: deck.deckFingerprint })
       : null
 
     // DOM 桥接：刚提交的新 rev 还没有渲染好 PNG（LibreOffice 约 1.3s/页），
@@ -1017,6 +1118,7 @@ function createPptApp(options) {
 
     const onShapePointerDown = React.useCallback((event, shape) => {
       if (event.button !== 0) return
+      if (store.get().selectionTool === 'region') return
       event.stopPropagation()
       const additive = event.shiftKey || event.ctrlKey || event.metaKey
       const current = store.get().selectedIds
@@ -1071,6 +1173,7 @@ function createPptApp(options) {
 
     const onCanvasPointerDown = React.useCallback((event) => {
       if (event.button !== 0) return
+      if (store.get().selectionTool === 'region') return
       const host = hostRef.current
       if (host === null) return
       const additive = event.shiftKey || event.ctrlKey || event.metaKey
@@ -1115,6 +1218,57 @@ function createPptApp(options) {
       win.addEventListener('pointerup', onUp)
     }, [localPoint, slide, store])
 
+    const onRegionPointerDown = React.useCallback((event) => {
+      if (event.button !== 0 || store.get().sending || store.get().pendingRequestId || store.get().proposal?.status === 'ready') return
+      event.preventDefault()
+      event.stopPropagation()
+      regionCleanupRef.current?.()
+      const start = localPoint(event)
+      const capturedDeck = store.get().deck
+      const pointerId = event.pointerId
+      const previous = { region: store.get().region, selectedIds: store.get().selectedIds, regionCapture: store.get().regionCapture }
+      let latest = normalizeRegion(start, start, slideW, slideH)
+      let moved = false
+      store.set({ marquee: null, region: null, regionCapture: null, hoverId: null, error: null })
+      const cleanup = () => {
+        win.removeEventListener('pointermove', onMove)
+        win.removeEventListener('pointerup', onUp)
+        win.removeEventListener('pointercancel', onCancel)
+        win.removeEventListener('blur', onCancel)
+        win.removeEventListener('keydown', onKey)
+        try { hostRef.current?.releasePointerCapture?.(pointerId) } catch { /* already released */ }
+        regionCleanupRef.current = null
+        store.set({ marquee: null })
+      }
+      const onMove = (next) => {
+        if (next.pointerId !== pointerId) return
+        latest = normalizeRegion(start, localPoint(next), slideW, slideH)
+        moved = moved || latest.w * zoom >= 3 || latest.h * zoom >= 3
+        if (moved) store.set({ marquee: latest })
+      }
+      const onUp = (next) => {
+        if (next.pointerId !== pointerId) return
+        onMove(next)
+        cleanup()
+        if (store.get().deck !== capturedDeck) return
+        if (!moved || latest.w * zoom < 3 || latest.h * zoom < 3) {
+          store.set({ region: null, selectedIds: [] })
+          return
+        }
+        const ids = (slide.shapes ?? []).filter(shape => intersects(latest, shape.geometry)).map(shape => shape.id)
+        store.set({ region: latest, selectedIds: ids })
+      }
+      const onCancel = () => { cleanup(); store.set(previous) }
+      const onKey = (next) => { if (next.key === 'Escape') { next.preventDefault(); next.stopPropagation(); onCancel() } }
+      regionCleanupRef.current = cleanup
+      try { hostRef.current?.setPointerCapture?.(pointerId) } catch { /* synthetic events */ }
+      win.addEventListener('pointermove', onMove)
+      win.addEventListener('pointerup', onUp)
+      win.addEventListener('pointercancel', onCancel)
+      win.addEventListener('blur', onCancel)
+      win.addEventListener('keydown', onKey)
+    }, [store, localPoint, slide, slideW, slideH, zoom])
+
     const onWheel = React.useCallback((event) => {
       if (!event.ctrlKey && !event.metaKey) return
       event.preventDefault()
@@ -1130,6 +1284,7 @@ function createPptApp(options) {
 
     // 双击带文字的形状：进入就地编辑（单击已会进入，这里是兜底）。
     const onShapeDoubleClick = React.useCallback((event, shape) => {
+      if (store.get().selectionTool === 'region') return
       if (shape.text === null || shape.text === undefined) return
       event.stopPropagation()
       store.set({ selectedIds: [shape.id], editingId: shape.id })
@@ -1219,6 +1374,25 @@ function createPptApp(options) {
                 style: textEditStyle(editingShape, zoom),
               })
             : null,
+          state.selectionTool === 'region'
+            ? h('div', {
+                className: 'dsh-ppt-region-target',
+                'data-testid': 'region-target',
+                'aria-label': '按住鼠标左键拖动，框选需要 AI 修改的区域',
+                onPointerDown: onRegionPointerDown,
+                onDoubleClick: event => event.stopPropagation(),
+              },
+                (state.marquee ?? state.region) ? h('div', {
+                  className: 'dsh-ppt-region-box',
+                  style: {
+                    left: `${px((state.marquee ?? state.region).x * zoom)}px`,
+                    top: `${px((state.marquee ?? state.region).y * zoom)}px`,
+                    width: `${px((state.marquee ?? state.region).w * zoom)}px`,
+                    height: `${px((state.marquee ?? state.region).h * zoom)}px`,
+                  },
+                }) : null,
+              )
+            : null,
         ),
         h('div', { className: 'dsh-ppt-canvasmeta' },
           `${deck.slides.indexOf(slide) + 1} / ${deck.slides.length} · ${Math.round(zoom * 100)}%`,
@@ -1231,27 +1405,36 @@ function createPptApp(options) {
   // ------------------------------------------------------------------ 缩略图
 
   function ThumbRail(props) {
-    const { store, deck, state } = props
+    const { store, deck, state, actions } = props
     const thumbW = 132
     const scale = thumbW / deck.slideWidth
     return h('div', { className: 'dsh-ppt-thumbs' },
-      deck.slides.map((slide, index) => h('button', {
+      deck.slides.map((slide, index) => h('div', {
         key: slide.id,
         className: `dsh-ppt-thumb${index === state.slideIndex ? ' is-active' : ''}`,
+        role: 'button', tabIndex: 0, 'aria-current': index === state.slideIndex ? 'page' : undefined,
         title: `${slide.name}（点击左上角选择整页）`,
         onClick: () => {
-          store.set({ slideIndex: index, selectedIds: [] })
+          if (!state.annotationBatch && (state.sending || state.pendingRequestId || state.proposal?.status === 'ready')) return
+          if (state.editingAnnotationId) actions?.finishAnnotation(state.editingAnnotationId)
+          store.set({ slideIndex: index, selectedIds: [], region: null, regionCapture: null, marquee: null, editingId: null })
           savePrefs({ slideIndex: index })
+        },
+        onKeyDown: event => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.currentTarget.click() }
         },
       },
         h('div', { className: 'dsh-ppt-thumbhead' },
           h('span', { className: 'dsh-ppt-thumbno' }, String(index + 1)),
+          state.annotations?.some(note => note.slideId === slide.id) ? h('span', { className: 'dsh-ppt-thumb-annotations' }, String(state.annotations.filter(note => note.slideId === slide.id).length)) : null,
           h('button', {
             className: 'dsh-ppt-thumbpage',
             title: '选中整页元素',
             onClick: (event) => {
               event.stopPropagation()
-              store.set({ slideIndex: index, selectedIds: slide.shapes.map(shape => shape.id) })
+              if (state.sending || state.pendingRequestId || state.proposal?.status === 'ready') return
+              store.set({ slideIndex: index, selectedIds: slide.shapes.map(shape => shape.id), selectionTool: 'select', region: null, regionCapture: null })
               savePrefs({ slideIndex: index })
             },
           }, '整页'),
@@ -1298,38 +1481,82 @@ function createPptApp(options) {
   /**
    * 数字输入框。
    *
-   * 两个坑都在这里修掉：
-   *  1. **key 要带上元素身份**：它非受控（defaultValue），React 复用同一个 input 时
-   *     不会重放 defaultValue → 切换选中元素后仍显示上一个元素的值，失焦就把错值写回去。
-   *  2. **没变化不提交**：无脑 onCommit 会让「点进点出」也发一次 apply —— 写盘、rev+1、
-   *     撤销栈多一条、底图重渲染，AI 处理中还可能与 AI 抢 rev。
+   * 每次编辑有独立身份，预览与异步结果只能结束自己的会话。
+   * 未完成的提交存在时，回改原值也需要排队保存；卸载只清理临时预览。
    *
    * @param {string|null} label
    * @param {number} value 当前真实值
    * @param {(next: number) => void} onCommit
    * @param {string} [identity] 元素身份（用于 key 与「是否变化」判断）
    */
-  function numberField(label, value, onCommit, identity) {
-    const rounded = Number.isFinite(value) ? Math.round(value * 10) / 10 : 0
-    return h('div', { className: 'dsh-ppt-numfield', key: label ?? 'value' },
+  const geometryDrafts = new WeakMap()
+  let numericSession = 0
+  function previewGeometry(store, id, property, value, token) {
+    const state = store.get()
+    let drafts = geometryDrafts.get(store)
+    if (!drafts || drafts.file !== state.deck?.file) {
+      drafts = { file: state.deck?.file, values: new Map() }; geometryDrafts.set(store, drafts)
+    }
+    if (value === null) drafts.values.delete(token)
+    else drafts.values.set(token, { id, property, value })
+    const all = [...drafts.values.values()]
+    const activeId = all[all.length - 1]?.id
+    const active = all.filter(item => item.id === activeId)
+    const shape = activeId ? findShape(state.deck, activeId) : null
+    store.set({ geometryPreview: active.length && shape ? { id: activeId, geometry: {
+      ...shape.geometry, ...Object.fromEntries(active.map(item => [item.property, item.value])),
+    } } : null })
+  }
+  function NumericField({ label, value, onCommit, onPreview, positive }) {
+    const [text, setText] = React.useState(String(Math.round(value * 100) / 100))
+    const [error, setError] = React.useState('')
+    const canceled = React.useRef(false)
+    const inputRef = React.useRef(null)
+    const session = React.useRef(null)
+    const dirty = React.useRef(false)
+    const pending = React.useRef(new Set())
+    const ownedTokens = React.useRef(new Set())
+    const previewRef = React.useRef(onPreview); previewRef.current = onPreview
+    React.useEffect(() => () => { for (const token of ownedTokens.current) previewRef.current?.(null, token) }, [])
+    const begin = () => {
+      if (session.current === null) { session.current = ++numericSession; ownedTokens.current.add(session.current) }
+      return session.current
+    }
+    const clearPreview = token => { onPreview?.(null, token); ownedTokens.current.delete(token) }
+    React.useEffect(() => { if (!dirty.current) setText(String(Math.round(value * 100) / 100)) }, [value])
+    const valid = raw => raw.trim() !== '' && Number.isFinite(Number(raw)) && (!positive || Number(raw) > 0)
+    const commit = async () => {
+      if (canceled.current) { canceled.current = false; return }
+      if (!valid(text)) { setError(positive ? '请输入大于零的数值' : '请输入有效数值'); return }
+      const token = begin(), submitted = text
+      if (pending.current.has(token)) return
+      if (Number(text) === value && pending.current.size === 0) { clearPreview(token); dirty.current = false; session.current = null; return }
+      pending.current.add(token)
+      const result = await onCommit(Number(text))
+      pending.current.delete(token)
+      if (result?.ok === false) {
+        if (session.current === token) setError('未能保存，请重试')
+        return
+      }
+      clearPreview(token)
+      if (session.current === token && submitted === inputRef.current?.value) {
+        dirty.current = false; session.current = null; setError('')
+      }
+    }
+    return h('label', { className: 'dsh-ppt-numfield' },
       label === null ? null : h('span', { className: 'dsh-ppt-numlabel' }, label),
-      h('input', {
-        type: 'number',
-        className: 'dsh-ppt-input dsh-ppt-num',
-        // 身份变化时重建 input，defaultValue 才会重新生效
-        key: `${identity ?? ''}:${label ?? 'value'}`,
-        defaultValue: rounded,
-        onBlur: (event) => {
-          const parsed = Number(event.target.value)
-          if (!Number.isFinite(parsed)) return
-          if (Math.round(parsed * 10) / 10 === rounded) return // 没变就不写盘
-          onCommit(parsed)
+      h('input', { ref: inputRef, type: 'text', inputMode: 'decimal', className: 'dsh-ppt-input dsh-ppt-num', value: text, 'aria-invalid': !!error,
+        onChange: event => { const raw = event.target.value; if (pending.current.has(session.current)) session.current = null; const token = begin(); dirty.current = true; setText(raw); setError(valid(raw) ? '' : raw.trim() ? '数值无效' : '不能为空'); onPreview?.(valid(raw) ? Number(raw) : null, token) },
+        onBlur: commit,
+        onKeyDown: event => {
+          if (event.isComposing || event.nativeEvent?.isComposing) return
+          if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); canceled.current = true; setText(String(value)); setError(''); clearPreview(session.current); dirty.current = false; session.current = null; event.currentTarget.blur() }
         },
-        onKeyDown: (event) => {
-          if (event.key === 'Enter') event.target.blur()
-        },
-      }),
-    )
+      }), error ? h('span', { className: 'dsh-ppt-field-error', role: 'status' }, error) : null)
+  }
+  function numberField(label, value, onCommit, identity, onPreview, positive = false) {
+    return h(NumericField, { key: `${identity}:${label}`, label, value, onCommit, onPreview, positive })
   }
 
   /**
@@ -1429,7 +1656,15 @@ function createPptApp(options) {
       )
     }
     const first = selected[0]
-    const update = (ops, label) => onManualEdit(ops, label ?? (selected.length === 1 ? first.id : null))
+    const update = (ops, label, options) => onManualEdit(ops, label ?? (selected.length === 1 ? first.id : null), options)
+    const numericUpdate = ops => update(ops, undefined, { errorScope: 'local' })
+    if (selected.length > 1) return h('div', { className: 'dsh-ppt-inspector' },
+      h('div', { className: 'dsh-ppt-inspector-head' }, `已选择 ${selected.length} 个对象`),
+      h('p', { className: 'dsh-ppt-empty' }, '拖动可整体移动，使用下方工具统一对齐。'),
+      h('div', { className: 'dsh-ppt-btnrow' }, ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom', 'distributeH', 'distributeV'].map(mode =>
+        h('button', { key: mode, className: 'dsh-ppt-mini', onClick: () => update([{ op: 'align', ids: selected.map(s => s.id), mode }], '对齐多个对象') },
+          { left: '左对齐', hcenter: '水平居中', right: '右对齐', top: '顶对齐', vcenter: '垂直居中', bottom: '底对齐', distributeH: '水平等距', distributeV: '垂直等距' }[mode]))))
+    const preview = property => (value, token) => previewGeometry(store, first.id, property, value, token)
     return h('div', { className: 'dsh-ppt-inspector' },
       h('div', { className: 'dsh-ppt-inspector-head' },
         '属性',
@@ -1437,10 +1672,10 @@ function createPptApp(options) {
       ),
       h('div', { className: 'dsh-ppt-inspector-name', title: first.name }, first.name),
       h('div', { className: 'dsh-ppt-grid2' },
-        numberField('X', first.geometry.x, value => update([{ op: 'setGeometry', id: first.id, x: value }]), first.id),
-        numberField('Y', first.geometry.y, value => update([{ op: 'setGeometry', id: first.id, y: value }]), first.id),
-        numberField('宽', first.geometry.w, value => update([{ op: 'setGeometry', id: first.id, w: Math.max(1, value) }]), first.id),
-        numberField('高', first.geometry.h, value => update([{ op: 'setGeometry', id: first.id, h: Math.max(1, value) }]), first.id),
+        numberField('X', first.geometry.x, value => numericUpdate([{ op: 'setGeometry', id: first.id, x: value }]), first.id, preview('x')),
+        numberField('Y', first.geometry.y, value => numericUpdate([{ op: 'setGeometry', id: first.id, y: value }]), first.id, preview('y')),
+        numberField('宽', first.geometry.w, value => numericUpdate([{ op: 'setGeometry', id: first.id, w: value }]), first.id, preview('w'), true),
+        numberField('高', first.geometry.h, value => numericUpdate([{ op: 'setGeometry', id: first.id, h: value }]), first.id, preview('h'), true),
       ),
       first.text !== null && first.text !== undefined
         ? h('div', { className: 'dsh-ppt-field' },
@@ -1463,10 +1698,10 @@ function createPptApp(options) {
             }),
           )
         : null,
-      h('div', { className: 'dsh-ppt-field' },
+      first.text ? h('div', { className: 'dsh-ppt-field' },
         h('label', null, '字号 / 颜色'),
         h('div', { className: 'dsh-ppt-inline' },
-          numberField(null, first.text?.fontSize ?? 18, value => update([{ op: 'setTextStyle', id: first.id, fontSize: value }]), `size:${first.id}`),
+          numberField(null, first.text?.fontSize ?? 18, value => numericUpdate([{ op: 'setTextStyle', id: first.id, fontSize: value }]), `size:${first.id}`),
           h('input', {
             type: 'color',
             className: 'dsh-ppt-color',
@@ -1474,8 +1709,8 @@ function createPptApp(options) {
             onChange: (event) => update([{ op: 'setTextStyle', id: first.id, color: event.target.value.toUpperCase() }], '文字颜色'),
           }),
         ),
-      ),
-      h('div', { className: 'dsh-ppt-field' },
+      ) : null,
+      first.text ? h('div', { className: 'dsh-ppt-field' },
         h('label', null, '对齐'),
         h('div', { className: 'dsh-ppt-btnrow' },
           ['left', 'center', 'right'].map(align => h('button', {
@@ -1488,7 +1723,7 @@ function createPptApp(options) {
             onClick: () => update([{ op: 'setTextStyle', id: first.id, bold: first.text?.bold !== true }], '粗体'),
           }, 'B'),
         ),
-      ),
+      ) : null,
       h('div', { className: 'dsh-ppt-field' },
         h('label', null, '填充 / 描边'),
         h('div', { className: 'dsh-ppt-inline' },
@@ -1510,7 +1745,7 @@ function createPptApp(options) {
         ),
       ),
       h('div', { className: 'dsh-ppt-field' },
-        h('label', null, `层级 z=${first.z}`),
+        h('label', null, '排列'),
         h('div', { className: 'dsh-ppt-btnrow' },
           h('button', { className: 'dsh-ppt-mini', onClick: () => update([{ op: 'sendToBack', id: first.id }], '置底') }, '置底'),
           h('button', { className: 'dsh-ppt-mini', onClick: () => update([{ op: 'bringToFront', id: first.id }], '置顶') }, '置顶'),
@@ -1608,6 +1843,14 @@ function createPptApp(options) {
           title: '重新读取文件（外部改过之后用）',
           onClick: () => actions.reload(),
         }, '重载'),
+        h('button', {
+          className: `dsh-ppt-btn${state.selectionTool === 'region' ? ' is-primary' : ''}`,
+          'aria-pressed': state.selectionTool === 'region',
+          'data-testid': 'region-tool',
+          disabled: state.sending || deck === null || Boolean(state.pendingRequestId) || state.proposal?.status === 'ready',
+          title: '区域模式：按住左键拖框，将修改要求、带框截图与区域坐标一起发送给 AI',
+          onClick: () => store.set({ selectionTool: state.selectionTool === 'region' ? 'select' : 'region', region: null, regionCapture: null, marquee: null, selectedIds: [], editingId: null }),
+        }, state.selectionTool === 'region' ? '退出区域框选' : '区域框选'),
         h('span', { className: 'dsh-ppt-sep' }),
         h('button', {
           className: 'dsh-ppt-btn',
@@ -1685,12 +1928,12 @@ function createPptApp(options) {
 
   /** 拖拽提示条；拖进文件时覆盖整个界面。 */
   function DropOverlay(props) {
-    const { state } = props
+    const { state, compact } = props
     if (state.dragDepth <= 0) return null
-    return h('div', { className: 'dsh-ppt-drop' },
+    return h('div', { className: `dsh-ppt-drop${compact ? ' is-compact' : ''}`, role: 'status', 'aria-live': 'polite' },
       h('div', { className: 'dsh-ppt-dropcard' },
-        h('b', null, '松开即可打开这份演示文稿'),
-        h('span', null, state.dropHint ?? '仅支持 .pptx；打开后画布会直接读写这个文件（可撤销）'),
+        h('b', null, state.dropHint ? '请先完成当前操作' : '松开即可打开演示文稿'),
+        h('span', null, state.dropHint ?? '拖入一个 .pptx 文件'),
       ),
     )
   }
@@ -1704,36 +1947,39 @@ function createPptApp(options) {
     const canSend = promptTo !== null
     // 禁用条件的实时清单：按钮灰着的时候，用户能一眼看出是哪一项没满足
     // （之前只显示一句笼统的话，导致「还是灰的」这种反馈无法定位）。
-    const text = state.instruction.trim()
+    const text = [state.instruction.trim(), ...state.drafts].filter(Boolean).join('；')
+    const isRegion = state.selectionTool === 'region'
+    const hasSelection = isRegion ? state.region !== null : rows > 0
+    const reviewing = state.proposal?.status === 'ready'
+    const regionPending = Boolean(state.pendingRequestId)
     const blockers = [
       promptTo === null ? '未接入 AI 通道' : null,
-      rows === 0 ? '未选中元素' : null,
+      !hasSelection ? (isRegion ? '请按住左键框选区域' : '未选中元素') : null,
       text === '' ? '指令为空' : null,
       state.sending ? '正在处理上一条' : null,
+      reviewing ? '请先确认或放弃待确认方案' : null,
+      regionPending && !state.sending && !reviewing ? '请继续等待或停止上一条区域请求' : null,
     ].filter(item => item !== null)
     return h('div', { className: 'dsh-ppt-instruction' },
       h('div', { className: 'dsh-ppt-instr-head' },
         h('span', { className: 'dsh-ppt-instr-title' }, 'AI 修改指令'),
-        h('span', { className: 'dsh-ppt-instr-sel' }, rows === 0 ? '未选中元素' : `已选中 ${rows} 个元素`),
-        state.sending ? h('span', { className: 'dsh-ppt-instr-sending' }, 'AI 处理中…') : null,
+        h('span', { className: 'dsh-ppt-instr-sel' }, isRegion
+          ? (state.region ? `区域 (${state.region.x}, ${state.region.y}) · ${state.region.w} × ${state.region.h} px · ${rows} 个相交元素` : '按住鼠标左键拖出修改区域')
+          : (rows === 0 ? '未选中元素' : `已选中 ${rows} 个元素`)),
+        state.sending ? h('span', { className: 'dsh-ppt-instr-sending', role: 'status' }, state.aiPhase || 'AI 处理中…') : null,
         state.drafts.length > 0 ? h('span', { className: 'dsh-ppt-instr-draft' }, `${state.drafts.length} 条待发`) : null,
       ),
       h('div', { className: 'dsh-ppt-instr-body' },
         h('textarea', {
           className: 'dsh-ppt-instr-input',
-          placeholder: 'Enter 发送给 AI，Shift+Enter 加入待发。例如：把标题改成红色并右对齐',
+          'aria-label': 'AI 修改要求',
+          placeholder: isRegion ? '描述红框内要修改的内容；将附带完整页面截图和精确坐标。Enter 发送，Shift+Enter 换行' : 'Enter 发送给 AI，Shift+Enter 换行。例如：把标题改成红色并右对齐',
+          disabled: state.sending || reviewing || regionPending,
           value: state.instruction,
           rows: 2,
           onChange: (event) => store.set({ instruction: event.target.value }),
           onKeyDown: (event) => {
-            if (event.key !== 'Enter') return
-            // Enter 优先「发送给 AI」（用户的主要意图）；要攒多条时用 Shift+Enter
-            // 加入待发，或点「加入待发」按钮。
-            if (event.shiftKey) {
-              event.preventDefault()
-              actions.addDraft()
-              return
-            }
+            if (event.key !== 'Enter' || event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229 || event.shiftKey) return
             event.preventDefault()
             actions.send()
           },
@@ -1741,13 +1987,13 @@ function createPptApp(options) {
         h('div', { className: 'dsh-ppt-instr-actions' },
           h('button', {
             className: 'dsh-ppt-btn',
-            disabled: state.instruction.trim() === '',
-            title: 'Shift+Enter：加入待发列表（Enter 直接发送）',
+            disabled: state.instruction.trim() === '' || state.sending || reviewing || regionPending,
+            title: '把这条要求加入待发列表',
             onClick: () => actions.addDraft(),
           }, '加入待发'),
           h('button', {
             className: 'dsh-ppt-btn is-primary',
-            disabled: state.sending || rows === 0 || text === '' || promptTo === null,
+            disabled: state.sending || reviewing || regionPending || !hasSelection || text === '' || promptTo === null,
             title: blockers.length === 0
               ? 'Ctrl/⌘ + Enter：发送给 AI'
               : `还不能发送：${blockers.join('、')}`,
@@ -1755,6 +2001,14 @@ function createPptApp(options) {
           }, state.sending ? 'AI 处理中…' : '发送给 AI'),
         ),
       ),
+      isRegion && state.region ? h('div', { className: 'dsh-ppt-region-hint' },
+        '将发送：修改要求 + 含红色选框的整页截图 + 幻灯片坐标。AI 方案经你确认后才保存。',
+        h('button', { className: 'dsh-ppt-mini', disabled: state.sending || reviewing || regionPending, onClick: () => store.set({ region: null, regionCapture: null, selectedIds: [] }) }, '清除框选'),
+      ) : null,
+      state.pendingRequestId && !state.proposal ? h('div', { className: 'dsh-ppt-region-hint' },
+        !state.sending ? h('button', { className: 'dsh-ppt-mini', onClick: () => { void actions.resumeRegion() } }, '继续等待方案') : null,
+        h('button', { className: 'dsh-ppt-mini', onClick: () => { void actions.discardProposal() } }, '停止本次区域请求'),
+      ) : null,
       // 按钮灰着时，把差哪一项直接写出来（缺什么补什么，不用再问）。
       blockers.length > 0 && !state.sending
         ? h('div', { className: 'dsh-ppt-diag' }, `发送前提：${blockers.join(' · ')}`)
@@ -1763,7 +2017,7 @@ function createPptApp(options) {
         ? h('div', { className: 'dsh-ppt-drafts' }, state.drafts.map((draft, index) => h('span', {
             key: `${index}-${draft}`,
             className: 'dsh-ppt-chip',
-            onClick: () => store.set({ instruction: draft, drafts: state.drafts.filter((_, i) => i !== index) }),
+            onClick: () => { if (!state.sending && !regionPending && !reviewing) store.set({ instruction: draft, drafts: state.drafts.filter((_, i) => i !== index) }) },
             title: '点击编辑这条指令',
           }, draft.length > 28 ? `${draft.slice(0, 28)}…` : draft)))
         : null,
@@ -1783,6 +2037,64 @@ function createPptApp(options) {
             h('span', { className: 'dsh-ppt-histsum', title: entry.summary }, entry.summary ?? ''),
           )))
         : null,
+    )
+  }
+
+  function RegionReview({ state, actions }) {
+    const proposal = state.proposal
+    const [loaded, setLoaded] = React.useState(false)
+    const [failed, setFailed] = React.useState(false)
+    const [attempt, setAttempt] = React.useState(0)
+    const confirmRef = React.useRef(null)
+    React.useEffect(() => {
+      setLoaded(false)
+      setFailed(false)
+    }, [proposal?.requestId])
+    React.useEffect(() => {
+      const previous = doc.activeElement
+      confirmRef.current?.focus?.()
+      return () => previous?.focus?.({ preventScroll: true })
+    }, [])
+    if (proposal === null || proposal === undefined) return null
+    const stale = proposal.status === 'stale'
+    const image = stale ? null : renderUrl({ page: proposal.slideIndex + 1, width: 1200, rev: proposal.baseRev, file: state.deck?.file, requestId: proposal.requestId, fingerprint: state.regionCapture?.deckFingerprint }) + `&previewAttempt=${attempt}`
+    return h('div', { className: 'dsh-ppt-modal-back' },
+      h('div', {
+        className: 'dsh-ppt-modal dsh-ppt-region-review',
+        role: 'dialog',
+        'aria-modal': true,
+        'aria-label': '确认区域修改方案',
+        onKeyDown: event => {
+          if (event.key === 'Escape' && !state.sending) { event.preventDefault(); void actions.discardProposal() }
+          if (event.key === 'Tab') {
+            const buttons = Array.from(event.currentTarget.querySelectorAll('button:not(:disabled)'))
+            const first = buttons[0]
+            const last = buttons[buttons.length - 1]
+            if (event.shiftKey && doc.activeElement === first) { event.preventDefault(); last?.focus() }
+            else if (!event.shiftKey && doc.activeElement === last) { event.preventDefault(); first?.focus() }
+          }
+        },
+      },
+        h('b', null, stale ? '方案已过期，请重新生成' : '查看区域修改方案'),
+        h('div', { className: 'dsh-ppt-modal-hint' }, `第 ${proposal.slideIndex + 1} 页 · ${proposal.summary ?? 'AI 已生成修改方案'}`),
+        state.error ? h('div', { role: 'alert' }, state.error, h('button', { className: 'dsh-ppt-mini', disabled: state.sending, onClick: () => { void actions.resumeRegion() } }, '重新查询结果')) : null,
+        stale ? h('p', { role: 'alert' }, '文稿已切换或发生修改，旧方案不能保存。你的修改要求仍然保留。') : h('div', { className: 'dsh-ppt-region-comparison' },
+          h('figure', null,
+            h('figcaption', null, '修改前 · 红框为指定区域'),
+            state.regionCapture ? h('img', { src: `data:image/png;base64,${state.regionCapture.data}`, alt: '发送给 AI 的带框 PPT 截图' }) : null,
+          ),
+          h('figure', null,
+            h('figcaption', null, '修改后 · 尚未写入原文件'),
+            h('img', { src: image, alt: 'AI 修改后的 PPT 预览', onLoad: () => { setLoaded(true); setFailed(false) }, onError: () => { setLoaded(false); setFailed(true) } }),
+          ),
+        ),
+        h('div', { className: 'dsh-ppt-modal-hint' }, `${(proposal.changedIds ?? []).length} 个元素将被修改；确认后可一步撤销。`),
+        failed ? h('div', { role: 'alert' }, '方案预览加载失败，原文件未修改。', h('button', { className: 'dsh-ppt-mini', onClick: () => { setAttempt(attempt + 1); setFailed(false) } }, '重新加载预览')) : null,
+        h('div', { className: 'dsh-ppt-modal-actions' },
+          h('button', { className: 'dsh-ppt-btn', disabled: state.sending, onClick: () => { void actions.discardProposal() } }, '放弃方案'),
+          h('button', { ref: confirmRef, className: 'dsh-ppt-btn is-primary', disabled: stale || !loaded || failed || state.sending, onClick: () => { void actions.confirmProposal() } }, state.sending ? '正在保存…' : '确认并保存'),
+        ),
+      ),
     )
   }
 
@@ -2010,6 +2322,7 @@ function createPptApp(options) {
   function FloatingPanel(props) {
     const { store, openPanel, titleBar, geometry, sessionIds, workspaceId, logOp } = props
     const state = useStore(store)
+    const importDropProps = fileImport.useDropSurface({ store })
     const geo = geometry ?? { load: () => null, save: () => {}, initial: { width: 1180, height: 760 } }
 
     // 「用户提到制作/修改 PPT」→ 提示是否打开画布。
@@ -2146,17 +2459,20 @@ function createPptApp(options) {
 
     if (!state.open) {
       // 最小化状态：入口按钮 +（必要时）「要不要打开画布」提示卡
-      return h('div', { className: 'dsh-ppt-launcherwrap' },
+      return h('div', { className: `dsh-ppt-launcherwrap${state.dragDepth > 0 ? ' is-drop-ready' : ''}`, ...importDropProps },
         h(PptPromptCard, { store, state, onOpen: () => openPanel() }),
         h('button', {
           className: 'dsh-ppt-launcher',
           title: '打开 PPT 协同编辑画布',
           onClick: () => openPanel(),
         }, 'PPT 画布'),
+        h(DropOverlay, { state, compact: true }),
       )
     }
 
-    const style = {
+    const style = state.workspaceMode === 'workbench' ? {
+      position: 'absolute', inset: '0', width: '100%', height: '100%', borderRadius: '0',
+    } : {
       left: box.x === null ? undefined : `${px(box.x)}px`,
       top: box.y === null ? undefined : `${px(box.y)}px`,
       width: `${px(box.width)}px`,
@@ -2165,7 +2481,7 @@ function createPptApp(options) {
       bottom: box.y === null ? '20px' : undefined,
     }
 
-    return h('div', { className: `dsh-ppt-float${box.dragging ? ' is-dragging' : ''}`, style },
+    return h('div', { className: `dsh-ppt-float${state.workspaceMode === 'workbench' ? ' is-workbench' : ''}${box.dragging ? ' is-dragging' : ''}`, style },
       h(PanelErrorBoundary, null,
         h(Panel, {
           store,
@@ -2174,19 +2490,28 @@ function createPptApp(options) {
           workspaceId,
           logOp,
           titleBar: titleBar === undefined
-            ? { draggable: true, onPointerDown: onTitlePointerDown, onClose: () => store.set({ open: false }) }
-            : { ...titleBar, draggable: true, onPointerDown: onTitlePointerDown },
+            ? { draggable: state.workspaceMode !== 'workbench', onPointerDown: onTitlePointerDown, onClose: () => store.set({ open: false }) }
+            : { ...titleBar, draggable: state.workspaceMode !== 'workbench', onPointerDown: state.workspaceMode === 'workbench' ? undefined : onTitlePointerDown },
         }),
       ),
-      h('div', {
+      state.workspaceMode !== 'workbench' ? h('div', {
         className: 'dsh-ppt-resize is-se',
         title: '拖动改变大小',
         onPointerDown: onResizePointerDown,
-      }),
+      }) : null,
     )
   }
 
   // ------------------------------------------------------------------ 主界面
+
+  const CanvasPane = typeof createNativeCanvas === 'function'
+    ? createNativeCanvas({ React, h, win, doc, clamp, px, renderUrl, renderShape, SlideView, textEditStyle, findShape, normalizeRegion, callApi, savePrefs, describeError })
+    : LegacyCanvasPane
+  const workspaceUi = typeof createWorkspaceUi === 'function' ? createWorkspaceUi({ React, h, win, findShape, Inspector, savePrefs }) : null
+  const MemoThumbRail = typeof React.memo === 'function' ? React.memo(ThumbRail, (a, b) => a.deck === b.deck
+    && a.state.slideIndex === b.state.slideIndex && a.state.selectedIds === b.state.selectedIds
+    && a.state.annotations === b.state.annotations && a.state.highlights === b.state.highlights
+    && Boolean(a.state.annotationBatch) === Boolean(b.state.annotationBatch)) : ThumbRail
 
   function Panel(props) {
     const { store, titleBar } = props
@@ -2212,7 +2537,7 @@ function createPptApp(options) {
     React.useEffect(() => {
       if (watchAi === null || connectedSessionId === '') return undefined
       const off = watchAi(connectedSessionId, (next) => {
-        store.set({ ai: { thinking: next.thinking ?? '', reply: next.reply ?? '', error: next.error ?? null } })
+        store.set({ ai: { messages: next.messages ?? [], thinking: next.thinking ?? '', reply: next.reply ?? '', error: next.error ?? null } })
       })
       return () => { if (typeof off === 'function') off() }
     }, [connectedSessionId, store])
@@ -2273,19 +2598,58 @@ function createPptApp(options) {
       } catch (error) { /* 没有打开文档时忽略 */ }
     }, [store])
 
+    const annotationWorkflowRef = React.useRef(null)
+    const manualQueueRef = React.useRef(Promise.resolve())
+    const manualPendingRef = React.useRef(0)
+
     const adoptDeck = React.useCallback((next) => {
+      const workflow = annotationWorkflowRef.current
+      const before = store.get()
+      if (workflow && before.deck?.file !== next.file) workflow.persist()
       store.set(current => {
         const ids = new Set(next.slides.flatMap(item => item.shapes.map(shape => shape.id)))
         return {
           deck: next,
-          selectedIds: current.selectedIds.filter(id => ids.has(id)),
-          slideIndex: clamp(current.slideIndex, 0, Math.max(0, next.slides.length - 1)),
+          selectedIds: current.deck?.file === next.file ? current.selectedIds.filter(id => ids.has(id)) : [],
+          slideIndex: current.deck?.file === next.file ? clamp(current.slideIndex, 0, Math.max(0, next.slides.length - 1)) : 0,
+          ...(current.deck?.file !== next.file ? { editingId: null, hoverId: null, activeAnnotationId: null, editingAnnotationId: null,
+            annotationFocusRequest: null, annotationEditorSelection: null, geometryPreview: null, manualRetry: null } : {}),
           error: null,
+          ...(workflow ? (current.deck?.file !== next.file || current.annotationLoadedFile !== next.file
+            ? { ...workflow.restore(next), annotationLoadedFile: next.file }
+            : { annotations: workflow.reconcile(next, current.annotations) }) : {}),
           // 桥接到新 rev：PNG 在后台渲染，加载完 onLoad 自动切回
           domBridgeRev: next.rev,
+          ...(current.deck && (current.deck.file !== next.file || current.deck.rev !== next.rev) ? {
+            region: null,
+            regionCapture: null,
+            marquee: null,
+            proposal: current.proposal && current.proposal.status !== 'applied' ? { ...current.proposal, status: 'stale' } : null,
+          } : {}),
         }
       })
     }, [store])
+
+    const annotationWorkflow = React.useMemo(() => createAnnotationWorkflow({
+      store, win, doc, callApi, renderUrl, timeout, promptTo, connectNewSession,
+      sessionIdRef, ensureInWorkspace, savePrefs, describeError, adoptDeck, refreshHistory,
+      setRenderToken: token => { if (token) renderTokenValue = token },
+    }), [store, adoptDeck, refreshHistory])
+    annotationWorkflowRef.current = annotationWorkflow
+    React.useEffect(() => {
+      if (store.get().deck && store.get().annotationLoadedFile !== store.get().deck.file) {
+        const next = store.get().deck
+        store.set({ ...annotationWorkflow.restore(next), annotationLoadedFile: next.file })
+      }
+      let cancel = null
+      const off = store.subscribe(() => {
+        cancel?.(); cancel = timeout(() => annotationWorkflow.persist(), 200)
+      })
+      const flush = () => annotationWorkflow.persist()
+      win.addEventListener('pagehide', flush)
+      win.addEventListener('beforeunload', flush)
+      return () => { cancel?.(); flush(); off(); win.removeEventListener('pagehide', flush); win.removeEventListener('beforeunload', flush); annotationWorkflow.dispose() }
+    }, [annotationWorkflow, store])
 
     const highlightChanged = React.useCallback((ids) => {
       if (!Array.isArray(ids) || ids.length === 0) return
@@ -2302,8 +2666,11 @@ function createPptApp(options) {
     }, [store])
 
     const actionsRef = React.useRef({})
+    const importRunningRef = React.useRef(false)
     /** 等待令牌：用户点「停止等待」时自增，正在跑的 waitForAi 会自行退出。 */
     const aiWaitTokenRef = React.useRef(0)
+    const sendEpochRef = React.useRef(0)
+    React.useEffect(() => () => { ++sendEpochRef.current; ++aiWaitTokenRef.current }, [])
 
     const adoptAiResult = React.useCallback((next) => {
       // 自己算差异：AI 走宿主工具写文件，客户端拿不到 apply 的 changedIds。
@@ -2313,6 +2680,17 @@ function createPptApp(options) {
       if (changed.length > 0) highlightChanged(changed)
       return changed
     }, [adoptDeck, highlightChanged, store])
+
+    const finishRegionSaved = React.useCallback(async (result, summary) => {
+      const next = result.deck ?? await callApi('deck')
+      const historyWarning = (result.warnings ?? []).some(warning => warning?.code === 'historyUnavailable')
+      store.set({ proposal: null, pendingRequestId: null })
+      adoptAiResult(next)
+      store.set({ instruction: '', drafts: [], region: null, regionCapture: null, error: historyWarning ? '区域修改已保存，但撤销记录不可用。请另存备份后继续。' : null })
+      await refreshHistory()
+      logOp(`已确认区域修改：${result.summary ?? summary ?? ''}`, 'ok')
+      toast('区域修改已保存', { kind: historyWarning ? 'warn' : 'ok', detail: historyWarning ? '撤销记录写入失败，本次修改不能撤销。' : '可通过撤销恢复这次修改。' })
+    }, [store, adoptAiResult, refreshHistory, logOp, toast])
 
     /**
      * 等待 AI 把改动落盘。
@@ -2359,12 +2737,140 @@ function createPptApp(options) {
       }
     }, [adoptAiResult, logOp, store, toast])
 
+    const waitForRegion = React.useCallback(async (requestId, slideIndex) => {
+      const deadline = Date.now() + 120000
+      const token = ++aiWaitTokenRef.current
+      const active = () => aiWaitTokenRef.current === token && store.get().pendingRequestId === requestId
+      while (Date.now() < deadline && active()) {
+        try {
+          const proposal = await callApi(`proposal?requestId=${encodeURIComponent(requestId)}`)
+          if (!active()) return
+          if (proposal.status === 'ready' || proposal.status === 'stale') {
+            store.set({ proposal: { ...proposal, slideIndex }, sending: false, aiPhase: '', pendingRequestId: requestId })
+            return
+          }
+          if (proposal.status === 'discarded') {
+            store.set({ sending: false, aiPhase: '', pendingRequestId: null })
+            return
+          }
+          if (proposal.status === 'applied') {
+            await finishRegionSaved(proposal, proposal.summary)
+            store.set({ sending: false, aiPhase: '' })
+            return
+          }
+        } catch (error) {
+          if (!active()) return
+          if (!['network', 'badResponse', 'notFound'].includes(error.code)) {
+            store.set({ sending: false, aiPhase: '', error: describeError(error) })
+            return
+          }
+        }
+        await new Promise(resolve => { timeout(resolve, 700) })
+      }
+      if (active()) store.set({ sending: false, aiPhase: '', error: '尚未收到 AI 修改方案。要求和截图已保留，可继续等待，或停止本次请求后重试。' })
+    }, [store, finishRegionSaved])
+
     const actions = React.useMemo(() => ({
+      ...annotationWorkflow.actions,
+      async resumeRegion() {
+        if (store.get().annotationBatch) return annotationWorkflow.actions.resumeAnnotations()
+        const current = store.get()
+        if (!current.pendingRequestId || current.sending) return
+        store.set({ sending: true, error: null, aiPhase: '等待 AI 提交区域方案…' })
+        await waitForRegion(current.pendingRequestId, current.pendingSlideIndex ?? current.slideIndex)
+      },
+      async discardProposal() {
+        if (store.get().annotationBatch) return annotationWorkflow.actions.discardAnnotations()
+        const current = store.get()
+        const requestId = current.proposal?.requestId ?? current.pendingRequestId
+        if (!requestId) return
+        ++aiWaitTokenRef.current
+        ++sendEpochRef.current
+        store.set({ sending: true, aiPhase: '正在取消请求…' })
+        try {
+          const result = await callApi('discard', { requestId })
+          if (store.get().pendingRequestId !== requestId && store.get().proposal?.requestId !== requestId) return
+          if (result.status === 'applied') {
+            await finishRegionSaved(result, result.summary)
+            store.set({ sending: false, aiPhase: '' })
+            return
+          }
+          store.set({ proposal: null, pendingRequestId: null, sending: false, aiPhase: '', error: null })
+          toast('已放弃本次区域方案', { detail: '原文件未修改，修改要求和框选仍保留。' })
+        } catch (error) {
+          if (['notFound', 'staleRev'].includes(error.code) && (store.get().pendingRequestId === requestId || store.get().proposal?.requestId === requestId)) {
+            store.set({ proposal: null, pendingRequestId: null, sending: false, aiPhase: '', error: '旧区域请求已失效，已解除等待。修改要求仍保留，请检查当前文稿后重新框选。' })
+            return
+          }
+          if (store.get().pendingRequestId === requestId || store.get().proposal?.requestId === requestId) store.set({ sending: false, aiPhase: '', error: describeError(error) })
+        }
+      },
+      async confirmProposal() {
+        if (store.get().annotationBatch) return annotationWorkflow.actions.confirmAnnotations()
+        const current = store.get()
+        if (current.sending || current.proposal?.status !== 'ready') return
+        store.set({ sending: true, aiPhase: '正在保存区域修改…', error: null })
+        try {
+          const result = await callApi('confirm', { requestId: current.proposal.requestId })
+          await finishRegionSaved(result, current.proposal.summary)
+        } catch (error) {
+          if (['network', 'badResponse'].includes(error.code)) {
+            try {
+              const result = await callApi(`proposal?requestId=${encodeURIComponent(current.proposal.requestId)}`)
+              if (result.status === 'applied') { await finishRegionSaved(result, current.proposal.summary); return }
+            } catch { /* keep the pending request for a later status query */ }
+          }
+          store.set({ error: describeError(error), ...(['staleRev', 'staleDeck', 'staleFile'].includes(error.code) ? { proposal: { ...current.proposal, status: 'stale' } } : {}) })
+        } finally { store.set({ sending: false, aiPhase: '' }) }
+      },
+      async importDropped(snapshot) {
+        const current = store.get()
+        if (importRunningRef.current || current.loading || current.saving) {
+          store.set({ error: '正在处理文稿，请稍后再拖入。' }); return
+        }
+        if (current.sending || current.pendingRequestId || current.annotationBatch || current.proposal) {
+          store.set({ error: '请先确认或放弃当前 AI 修改方案，再打开新文稿。' }); return
+        }
+        let target
+        try { target = fileImport.validateDrop(snapshot) }
+        catch (error) { store.set({ error: describeError(error), open: true }); return }
+        const request = { ...snapshot, importId: snapshot.importId ?? `import_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}` }
+        importRunningRef.current = true
+        store.set({ loading: true, loadingLabel: `正在打开 ${target.name}…`, loadingFile: target.name, open: true, askPath: false, error: null, importRetry: request })
+        try {
+          const numberInput = doc.activeElement?.closest?.('.dsh-ppt-numfield')?.querySelector('input')
+          if (numberInput) numberInput.blur()
+          // Finish a native text edit before changing documents. A failed save
+          // leaves both the edit and the dropped File available for retry.
+          if (store.get().editingId) {
+            doc.querySelector?.('.dsh-ppt-native-textedit')?.blur()
+            const deadline = Date.now() + 5000
+            while ((store.get().editingId || store.get().saving) && Date.now() < deadline) await new Promise(resolve => timeout(resolve, 50))
+            if (store.get().editingId || store.get().saving) throw apiError('editPending', '当前文字尚未保存，请完成或取消编辑后重试打开。')
+          }
+          const editDeadline = Date.now() + 5000
+          while (store.get().saving && Date.now() < editDeadline) await new Promise(resolve => timeout(resolve, 50))
+          if (store.get().saving || store.get().geometryPreview || numberInput?.getAttribute?.('aria-invalid') === 'true') throw apiError('editPending', '当前数值尚未保存，请修正或取消后重试打开。')
+          if (store.get().editingAnnotationId) annotationWorkflow.actions.finishAnnotation(store.get().editingAnnotationId)
+          annotationWorkflow.persist()
+          if (target.kind === 'path') return await actionsRef.current.openPath(target.path)
+          store.set({ loadingLabel: `正在读取 ${target.name}…` })
+          const selected = await fileImport.readFile(target.file)
+          store.set({ loadingLabel: `正在导入 ${target.name}…` })
+          return await actionsRef.current.openBytes(selected.name, selected.content, request.importId)
+        } catch (error) { store.set({ error: describeError(error) }); return { ok: false, error } }
+        finally { importRunningRef.current = false; store.set({ loading: false, loadingLabel: '' }) }
+      },
+      retryImport() {
+        const retry = store.get().importRetry
+        if (retry) return actionsRef.current.importDropped(retry)
+      },
       async openDemo() {
-        store.set({ loading: true, loadingLabel: '准备内置演示文稿…', error: null })
+        store.set({ loading: true, loadingLabel: '准备内置演示文稿…', loadingFile: '内置演示文稿', error: null })
         try {
           const next = await callApi('demo', {})
           adoptDeck(next)
+          store.set({ importRetry: null })
           // 不自动展开面板：以前这里写 savePrefs({ open: true })，于是每次打开文稿
           // 画布都会自己弹出来挡住界面。现在只有用户点「PPT 画布」才会展开。
           logOp(`打开内置演示文稿（${next.slides.length} 页）`, 'ok')
@@ -2381,16 +2887,18 @@ function createPptApp(options) {
           toast('这不是 .pptx 文件', { kind: 'warn', detail: `收到的是：${String(path).slice(0, 120)}` })
           return
         }
-        store.set({ loading: true, loadingLabel: '解析 .pptx…', error: null })
+        store.set({ loading: true, loadingLabel: '解析 .pptx…', loadingFile: String(path).split(/[\\/]/).pop(), error: null })
         try {
           const next = await callApi('open', { path })
           adoptDeck(next)
           // 打开文档不自动展开画布（见 openDemo 的说明）
           savePrefs({ lastDir: path })
+          store.set({ importRetry: null })
           logOp(`打开 ${next.file}（${next.slides.length} 页）`, 'ok')
+          return { ok: true, deck: next }
         } catch (error) {
           store.set({ error: describeError(error) })
-          toast('打开失败', { kind: 'error', detail: describeError(error) })
+          return { ok: false, error }
         } finally {
           store.set({ loading: false, loadingLabel: '' })
           await refreshHistory()
@@ -2401,16 +2909,19 @@ function createPptApp(options) {
        * 把「原生对话框选中的内容」交给 Host 打开：Host 落到托管目录后再按路径打开
        * （插件是按路径读写文件的，而标准 DOM 拿不到 File 的本地路径）。
        */
-      async openBytes(name, content) {
-        store.set({ loading: true, loadingLabel: '读取所选文件…', error: null })
+      async openBytes(name, content, importId) {
+        store.set({ loading: true, loadingLabel: '读取所选文件…', loadingFile: name, error: null })
         try {
-          const next = await callApi('files', { files: [{ name, content }] })
+          const next = await callApi('files', { files: [{ name, content }], importId: importId ?? `import_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}` })
           adoptDeck(next)
+          savePrefs({ lastDir: next.file })
+          store.set({ importRetry: null })
           // 打开文档不自动展开画布（见 openDemo 的说明）
           logOp(`打开 ${next.file}（${next.slides.length} 页）`, 'ok')
+          return { ok: true, deck: next }
         } catch (error) {
           store.set({ error: describeError(error) })
-          toast('打开失败', { kind: 'error', detail: describeError(error) })
+          return { ok: false, error }
         } finally {
           store.set({ loading: false, loadingLabel: '' })
           await refreshHistory()
@@ -2422,21 +2933,18 @@ function createPptApp(options) {
        * @returns {Promise<void>}
        */
       async pickAndOpen() {
-        if (pickPptx === null) {
-          store.set({ askPath: true })
-          return
-        }
         let picked
         try {
-          picked = await pickPptx()
+          picked = await (pickPptx ?? fileImport.pickFile)()
         } catch (error) {
           toast('无法打开文件对话框', { kind: 'warn', detail: describeError(error) })
           store.set({ askPath: true })
           return
         }
         if (picked === null || picked === undefined) return // 用户取消
+        if (picked.file) return actionsRef.current.importDropped({ files: [picked.file], paths: [] })
         if (typeof picked.path === 'string' && picked.path !== '') {
-          await actionsRef.current.openPath(picked.path)
+          await actionsRef.current.importDropped({ files: [], paths: [{ path: picked.path, name: picked.name, from: 'picker' }] })
           return
         }
         if (typeof picked.content === 'string' && picked.content !== '') {
@@ -2480,22 +2988,40 @@ function createPptApp(options) {
           await refreshHistory()
         }
       },
-      async manual(ops, label) {
+      async manual(ops, label, options = {}) {
         if (ops.length === 0) return
-        const targetId = ops[0]?.id
-        try {
-          const result = await callApi('apply', {
-            patch: { summary: label ?? '手动调整', ops },
-            source: 'user',
-          })
-          adoptDeck(result.deck)
-          highlightChanged(result.changedIds ?? (targetId === undefined ? [] : [targetId]))
-          logOp(`手动调整：${label ?? ops.map(op => op.op).join('、')}`, 'user')
-        } catch (error) {
-          toast('调整失败', { kind: 'error', detail: describeError(error) })
-        } finally {
-          await refreshHistory()
+        if (store.get().annotationBatch) return { ok: false, error: { message: '请先处理本批方案，再调整文稿。' } }
+        const file = store.get().deck?.file
+        manualPendingRef.current++
+        store.set({ saving: true })
+        const run = async () => {
+          const targetId = ops[0]?.id
+          try {
+            if (store.get().deck?.file !== file || store.get().annotationBatch) throw new Error('文稿已切换，请重新选择后调整。')
+            const result = await callApi('apply', {
+              patch: { summary: label ?? '手动调整', ops },
+              source: 'user',
+            })
+            adoptDeck(result.deck)
+            store.set({ manualRetry: null })
+            highlightChanged(result.changedIds ?? (targetId === undefined ? [] : [targetId]))
+            logOp(`手动调整：${label ?? ops.map(op => op.op).join('、')}`, 'user')
+            return result
+          } catch (error) {
+            if (options.errorScope !== 'local') {
+              const message = describeError(error)
+              store.set({ error: message, manualRetry: { file, ops, label, message } })
+            }
+            return { ok: false, error }
+          } finally {
+            await refreshHistory()
+            manualPendingRef.current--
+            store.set({ saving: manualPendingRef.current > 0 })
+          }
         }
+        const task = manualQueueRef.current.then(run, run)
+        manualQueueRef.current = task.catch(() => {})
+        return task
       },
       addDraft() {
         const text = store.get().instruction.trim()
@@ -2527,20 +3053,33 @@ function createPptApp(options) {
           return
         }
         const snapshot = store.get()
-        const text = [snapshot.instruction.trim()].concat(snapshot.drafts).filter(item => item !== '').join('；')
-        if (text === '') return
-        if (snapshot.selectedIds.length === 0) {
-          toast('请先选择元素', { kind: 'warn', detail: '点击、Shift 多选或框选画布上的元素。' })
+        if (snapshot.sending || snapshot.proposal?.status === 'ready') return
+        if (snapshot.pendingRequestId) {
+          toast('请先处理上一条区域请求', { kind: 'warn', detail: '可以继续等待，或停止本次请求后重新发送。' })
           return
         }
+        const text = [snapshot.instruction.trim()].concat(snapshot.drafts).filter(item => item !== '').join('；')
+        if (text === '' || snapshot.deck === null) return
+        const isRegion = snapshot.selectionTool === 'region'
+        if (isRegion ? !snapshot.region : snapshot.selectedIds.length === 0) {
+          toast(isRegion ? '请先按住左键框选区域' : '请先选择元素', { kind: 'warn', detail: '框选后填写修改要求，再发送给 AI。' })
+          return
+        }
+        store.set({ sending: true, error: null, aiPhase: isRegion ? '正在准备带框 PPT 截图…' : '正在发送指令…' })
+        const sendEpoch = ++sendEpochRef.current
+        const active = () => sendEpochRef.current === sendEpoch
+        let requestId = null
+        let posted = false
+        let delivered = false
+        try {
         let sessionId = typeof sessionIdRef.current === 'string' ? sessionIdRef.current : ''
         // 首次发送且还没连接：自动新建一个会话并连上（用户不需要先去别处点新建）。
         if (sessionId === '') {
           toast('正在连接会话…', { detail: '首次发送会自动连接到一个可用会话。' })
           const created = await connectNewSession()
+          if (!active()) return
           if (created.ok !== true) {
-            toast('连接会话失败', { kind: 'error', detail: created.message })
-            return
+            throw apiError('no-session', created.message ?? '连接会话失败')
           }
           sessionId = created.sessionId
           store.set({ sessionId })
@@ -2554,55 +3093,84 @@ function createPptApp(options) {
           .map(id => findShape(currentDeck, id))
           .filter(shape => shape !== null)
           .map(selectionElement)
-        if (elements.length === 0) {
-          toast('选中的元素已不存在', { kind: 'warn', detail: '文档可能已被改动，请重新选择。' })
-          return
+        if (!isRegion && elements.length === 0) throw apiError('staleRev', '选中的元素已不存在，请重新选择')
+        const capture = isRegion ? await captureRegionScreenshot(currentDeck, slideIndex, snapshot.region) : null
+        if (!active()) return
+        const live = store.get()
+        if (live.deck?.file !== currentDeck.file || live.deck?.rev !== currentDeck.rev || live.slideIndex !== slideIndex) {
+          throw apiError('staleRev', '准备请求期间文稿或页面已变化，请重新框选')
         }
-        const requestId = `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+        requestId = `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
         const payload = {
           requestId,
+          deckFile: currentDeck.file,
           deckRev: currentDeck.rev,
           instruction: text,
-          selectionMode: elements.length > 1 ? 'multi' : 'single',
+          selectionMode: isRegion ? 'region' : (elements.length > 1 ? 'multi' : 'single'),
           slideIndex,
           selectedIds: elements.map(element => element.id),
           elements,
           locale: 'zh-CN',
           createdAt: Date.now(),
+          ...(isRegion ? { region: snapshot.region, deckFingerprint: capture.deckFingerprint, requiresApproval: true, screenshot: { mime: capture.mime, width: capture.width, height: capture.height, region: capture.region, renderedBy: capture.renderedBy } } : {}),
         }
-        store.set({ sending: true, error: null })
-        try {
-          await callApi('context', payload)
-        } catch (error) {
-          store.set({ sending: false, error: describeError(error) })
-          toast('提交选区失败', { kind: 'error', detail: describeError(error) })
-          return
-        }
+        const accepted = await callApi('context', payload)
+        if (!active()) return
+        posted = true
+        if (isRegion) store.set({ regionCapture: capture, pendingRequestId: requestId, pendingSlideIndex: slideIndex, aiPhase: '等待 AI 生成区域修改方案…' })
         const message = [
-          '【PPT 协同编辑】我在 PPT 画布上选中了 ' + elements.length + ' 个元素：',
-          elements.map(element => `- ${element.name}（${element.id}，${element.kind}）`).join('\n'),
+          isRegion ? '【PPT 协同编辑】请修改所附整页 PPT 截图中红框标记的区域。' : '【PPT 协同编辑】我在 PPT 画布上选中了 ' + elements.length + ' 个元素：',
+          ...(isRegion ? [
+            `页码：${slideIndex + 1}；幻灯片尺寸：${currentDeck.slideWidth} × ${currentDeck.slideHeight} px。`,
+            '框选坐标（左上原点，幻灯片原始 px，与界面缩放无关）：' + JSON.stringify(accepted.context?.region ?? snapshot.region),
+            '截图尺寸与红框像素坐标：' + JSON.stringify(payload.screenshot),
+            '截图中的红色边框仅是选区标记，不属于 PPT 内容。只修改区域内符合要求的对象，保留区域外内容。',
+            (accepted.context?.selectedIds ?? []).length === 0 ? '此区域未命中可编辑元素；请说明能力限制，不要猜测对象 ID 或修改其他区域。' : '',
+          ] : []),
+          (accepted.context?.elements ?? elements).map(element => `- ${element.name}（${element.id}，${element.kind}）`).join('\n'),
           '',
           '我的修改要求：' + text,
           '',
           '请先调用 ppt_canvas_context（requestId=' + requestId + '）取回这些元素的完整属性（位置、尺寸、样式、层级、文本），',
-          '再据此生成最小必要的 ops，调用 ppt_canvas_apply（requestId=' + requestId + '）应用；',
-          '如果方案不确定，先用 dryRun: true 试算。修改会在画布上实时呈现给用户。',
+          '再据此生成最小必要的 ops，调用 ppt_canvas_apply（requestId=' + requestId + '）' + (isRegion ? '提交待确认方案。' : '应用；'),
+          isRegion ? '该工具只生成候选预览，用户在画布确认后才保存。请勿使用其他工具直接改写文件或绕过确认。' : '如果方案不确定，先用 dryRun: true 试算。修改会在画布上实时呈现给用户。',
         ].join('\n')
-        const result = await promptTo(message, sessionId)
+        const result = await promptTo(message, sessionId, capture ? [{ mediaType: capture.mime, data: capture.data, name: `ppt-region-page-${slideIndex + 1}.png` }] : [])
+        if (!active()) return
         if (result === undefined || result.ok !== true) {
-          const detail = result?.error === undefined ? '未知错误' : `${result.error.code}: ${result.error.message}`
-          store.set({ sending: false })
-          toast('指令没有发送成功', { kind: 'error', detail })
-          return
+          throw apiError(result?.error?.code ?? 'prompt-failed', result?.error?.message ?? 'AI 没有接受指令')
         }
-        store.set({ drafts: [], instruction: '', sending: true })
+        delivered = true
+        if (!isRegion) store.set({ drafts: [], instruction: '', sending: true })
         logOp(`已发送指令给 AI：${text}`, 'ai')
-        toast('已发送给 AI', { detail: 'AI 正在生成修改方案，完成后画布会自动刷新。' })
-        await waitForAi(requestId, currentDeck.rev)
+        toast('已发送给 AI', { detail: isRegion ? '已包含带框截图和区域坐标，等待生成待确认方案。' : 'AI 正在生成修改方案，完成后画布会自动刷新。' })
+        if (isRegion) await waitForRegion(requestId, slideIndex)
+        else await waitForAi(requestId, currentDeck.rev)
+        } catch (error) {
+          if (!active()) return
+          if (posted && !delivered && isRegion) {
+            try { await callApi('discard', { requestId }) } catch { /* no source write is possible without confirmation */ }
+          }
+          store.set({ sending: false, aiPhase: '', pendingRequestId: null, error: describeError(error) })
+          toast('未能完成发送', { kind: 'error', detail: describeError(error) })
+        } finally {
+          if (active() && !delivered) store.set({ sending: false, aiPhase: '' })
+        }
       },
-    }), [adoptDeck, logOp, refreshHistory, store, toast, waitForAi])
+    }), [annotationWorkflow, adoptDeck, adoptAiResult, finishRegionSaved, logOp, refreshHistory, store, toast, waitForAi, waitForRegion])
 
-    React.useEffect(() => { actionsRef.current = actions }, [actions])
+    React.useEffect(() => {
+      actionsRef.current = actions
+      activeActions = actions
+      return () => { if (activeActions === actions) activeActions = null }
+    }, [actions])
+
+    React.useEffect(() => {
+      if (!state.pendingImport) return
+      const dropped = state.pendingImport
+      store.set({ pendingImport: null })
+      void actions.importDropped(dropped)
+    }, [state.pendingImport, actions, store])
 
     // 会话 id 变化（含会话自愈自动改连）时持久化，重启后不再拿到失效的旧 id。
     React.useEffect(() => {
@@ -2613,14 +3181,23 @@ function createPptApp(options) {
     React.useEffect(() => {
       const onKey = (event) => {
         if (!store.get().open) return
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+        if (!event.target?.closest?.('.dsh-ppt-panel')) return
         const tag = event.target?.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || event.target?.isContentEditable) return
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
           event.preventDefault()
+          if (store.get().annotationBatch || store.get().saving) return
           if (event.shiftKey) actions.redo()
           else actions.undo()
         }
-        if (event.key === 'Escape' && prefs.open === true) store.set({ selectedIds: [], askPath: false })
+        if (event.key === 'Escape' && !event.defaultPrevented) {
+          const current = store.get()
+          if (current.reanchorAnnotationId) store.set({ reanchorAnnotationId: null })
+          else if (current.editingAnnotationId) actions.finishAnnotation(current.editingAnnotationId)
+          else if (current.askPath || current.diagnosticsOpen || current.sessionMenuOpen || current.moreOpen) store.set({ askPath: false, diagnosticsOpen: false, sessionMenuOpen: false, moreOpen: false })
+          else if (!current.sending && !current.proposal && !current.pendingRequestId) store.set({ selectedIds: [], region: null, regionCapture: null, marquee: null })
+        }
       }
       win.addEventListener('keydown', onKey)
       return () => win.removeEventListener('keydown', onKey)
@@ -2631,6 +3208,7 @@ function createPptApp(options) {
     React.useEffect(() => {
       if (booted.current) return
       booted.current = true
+      if (store.get().pendingImport || store.get().loading) return
       if (prefs.open !== true) return
       if (typeof prefs.lastDir === 'string' && prefs.lastDir !== '') actions.openPath(prefs.lastDir)
       else actions.openDemo()
@@ -2695,53 +3273,7 @@ function createPptApp(options) {
       return () => { stopped = true; dispose() }
     }, [adoptDeck, logOp, store, toast])
 
-    // 拖拽打开：整块面板/窗口都是投放目标。
-    const onDragEnter = React.useCallback((event) => {
-      event.preventDefault()
-      const path = extractDroppedPath(event)
-      const hint = path === null
-        ? '浏览器不会把本地路径交给网页 —— 请用「打开」按钮选择文件'
-        : (looksLikePptx(path.path) ? null : `只支持 .pptx（收到 ${path.name || path.path}）`)
-      store.set({ dragDepth: store.get().dragDepth + 1, dropHint: hint })
-    }, [store])
-
-    const onDragOver = React.useCallback((event) => {
-      event.preventDefault()
-      event.dataTransfer.dropEffect = 'copy'
-    }, [])
-
-    const onDragLeave = React.useCallback((event) => {
-      event.preventDefault()
-      const depth = Math.max(0, store.get().dragDepth - 1)
-      store.set({ dragDepth: depth, dropHint: depth === 0 ? null : store.get().dropHint })
-    }, [store])
-
-    const onDrop = React.useCallback((event) => {
-      event.preventDefault()
-      const dropped = extractDroppedPath(event)
-      store.set({ dragDepth: 0, dropHint: null })
-      if (dropped === null) {
-        toast('拿不到文件路径', {
-          kind: 'warn',
-          detail: '浏览器出于隐私不提供本地路径。已为你打开文件浏览器，请在里面选 .pptx。',
-        })
-        store.set({ askPath: true })
-        return
-      }
-      if (!looksLikePptx(dropped.path)) {
-        toast('只支持 .pptx', { kind: 'warn', detail: `收到的是 ${dropped.name || dropped.path}` })
-        return
-      }
-      logOp(`拖入文件：${dropped.path}（来自 ${dropped.from}）`, 'user')
-      void actions.openPath(dropped.path)
-    }, [actions, logOp, store, toast])
-
-    const dropProps = {
-      onDragEnter,
-      onDragOver,
-      onDragLeave,
-      onDrop,
-    }
+    const dropProps = fileImport.useDropSurface({ store })
 
     if (!state.open) {
       return h('div', { className: 'dsh-ppt-launcherwrap', ...dropProps },
@@ -2754,20 +3286,29 @@ function createPptApp(options) {
       )
     }
 
-    const shellClass = 'dsh-ppt-panel'
-    return h('div', { className: shellClass, ...dropProps },
-      h(Header, {
+    const shellClass = 'dsh-ppt-panel dsh-ppt-workspace'
+    const legacy = state.selectionTool === 'region'
+    const candidate = state.annotationBatch && state.proposal?.status === 'ready'
+    const displayDeck = candidate && state.previewMode !== 'before' ? state.proposal.deck ?? deck : deck
+    const displaySlide = displayDeck?.slides[state.slideIndex] ?? null
+    return h('div', { className: shellClass, tabIndex: -1, 'aria-label': 'PPT 创作工作台', ...dropProps },
+      h(workspaceUi?.Header ?? Header, {
         store, state, deck, actions, titleBar,
         sessionIds: availableSessions,
         // Header 里点会话条目会写日志；logOp 定义在 Panel 内，必须显式传下去
         // （历史上就是漏传导致点击即 ReferenceError）。
         logOp,
       }),
+      workspaceUi ? h(workspaceUi.Toolbar, { store, state, deck, actions }) : null,
       // 失败原因必须可见：state.error 以前只写不读，用户只能看到 6 秒 toast，
       // 之后就无法知道刚才为什么失败（项目硬性要求：不允许静默）。
       state.error !== null && state.error !== undefined && state.error !== ''
         ? h('div', { className: 'dsh-ppt-errorbar', role: 'alert' },
             h('span', { className: 'dsh-ppt-errorbar-text' }, state.error),
+            state.manualRetry?.file === deck?.file && state.manualRetry.message === state.error
+              ? h('button', { className: 'dsh-ppt-mini', disabled: state.loading || state.saving || !!state.annotationBatch, onClick: () => actions.manual(state.manualRetry.ops, state.manualRetry.label) }, '重试保存')
+              : state.importRetry ? h('button', { className: 'dsh-ppt-mini', disabled: state.loading || state.saving, onClick: () => actions.retryImport() }, '重试打开') : null,
+            state.pendingRequestId ? h('button', { className: 'dsh-ppt-mini', disabled: state.sending, onClick: () => actions.resumeRegion() }, '重新查询') : null,
             h('button', {
               className: 'dsh-ppt-errorbar-x',
               title: '关闭',
@@ -2775,14 +3316,24 @@ function createPptApp(options) {
             }, '×'),
           )
         : null,
-      h('div', { className: 'dsh-ppt-body' },
-        state.showThumbs && deck !== null ? h(ThumbRail, { store, deck, state }) : null,
+      state.draftStorageError ? h('div', { className: 'dsh-ppt-errorbar', role: 'alert' }, state.draftStorageError) : null,
+      candidate ? h('div', { className: 'dsh-ppt-inline-review' },
+        h('div', { className: 'dsh-ppt-segment', role: 'group', 'aria-label': '候选方案对比' },
+          ['before', 'after'].map(mode => h('button', { key: mode, className: state.previewMode === mode ? 'is-on' : '', 'aria-pressed': state.previewMode === mode, onClick: () => store.set({ previewMode: mode }) }, mode === 'before' ? '修改前' : '修改后'))),
+        h('span', null, (() => {
+          const involved = [...new Set(state.annotationBatch.annotations.map(note => note.slideId))]
+          const index = involved.indexOf(displaySlide?.id)
+          return index >= 0 ? `第 ${index + 1}/${involved.length} 个涉及页面` : `本批涉及 ${involved.length} 页`
+        })()),
+      ) : null,
+      h('div', { className: 'dsh-ppt-body dsh-ppt-workspace-body' },
+        state.showThumbs && deck !== null ? h(MemoThumbRail, { store, deck, state, actions }) : null,
         h('div', { className: 'dsh-ppt-center' },
           deck === null
             ? h('div', { className: 'dsh-ppt-welcome' },
-                h('b', null, '把 .pptx 拖进来，或点下面的按钮'),
-                h('p', null, '打开后：点选 / Shift 多选 / 框选画布上的元素，选中状态实时高亮。'),
-                h('p', null, '输入自然语言修改要求交给 AI，修改方案会直接落到文件并刷新画布。'),
+                h('b', null, '从一份演示文稿开始'),
+                h('p', null, '拖入 .pptx，在画布上直接调整，或标注多处要求交给 AI。'),
+                h('p', null, '修改方案会先在原画布预览，确认后统一保存。'),
                 h('div', { className: 'dsh-ppt-btnrow' },
                   h('button', { className: 'dsh-ppt-btn is-primary', onClick: () => actions.openDemo() }, '打开内置演示文稿'),
                   h('button', {
@@ -2791,18 +3342,22 @@ function createPptApp(options) {
                   }, '打开本地 .pptx'),
                 ),
               )
-            : h(CanvasPane, { store, state, deck, slide, actions }),
+            : h(legacy ? LegacyCanvasPane : CanvasPane, { store, state: candidate ? { ...state, renderMode: 'fitted' } : state, deck: displayDeck, slide: displaySlide, actions, readOnly: Boolean(state.annotationBatch),
+                renderRequest: candidate && state.previewMode !== 'before' ? { requestId: state.proposal.requestId, rev: deck.rev, fingerprint: state.annotationBatch.fingerprint } : null }),
           state.loading
-            ? h('div', { className: 'dsh-ppt-loading' }, h('span', { className: 'dsh-ppt-spinner' }), state.loadingLabel)
+            ? h('div', { className: 'dsh-ppt-loading', role: 'status', 'aria-live': 'polite' },
+                h('div', { className: 'dsh-ppt-progress-card' }, h('span', { className: 'dsh-ppt-spinner', 'aria-hidden': true }),
+                  h('div', null, h('b', null, state.loadingFile || '演示文稿'), h('p', null, state.loadingLabel || '正在打开…'))))
             : null,
         ),
-        state.showInspector && deck !== null
-          ? h(Inspector, { store, deck, state, onManualEdit: (ops, label) => actions.manual(ops, label) })
+        !workspaceUi && state.showInspector && deck !== null
+          ? h(Inspector, { store, deck, state, onManualEdit: (ops, label, options) => actions.manual(ops, label, options) })
           : null,
-        h(AiPane, { store, state }),
+        workspaceUi && deck ? h(workspaceUi.SidePanel, { store, state, deck, actions }) : null,
       ),
-      h(InstructionBar, { store, state, actions, sessionReady, sessionDiagnostics }),
-      state.log.length > 0
+      legacy ? h(InstructionBar, { store, state, actions, sessionReady, sessionDiagnostics }) : null,
+      workspaceUi ? h(workspaceUi.StatusBar, { store, state, deck, actions }) : null,
+      !workspaceUi && state.log.length > 0
         ? h('div', { className: 'dsh-ppt-log' }, state.log.slice(0, 6).map(entry => h('div', {
             key: entry.id,
             className: `dsh-ppt-logrow is-${entry.kind}`,
@@ -2827,6 +3382,8 @@ function createPptApp(options) {
         },
       }),
       h(DropOverlay, { state }),
+      state.proposal && !state.annotationBatch ? h(RegionReview, { state, actions }) : null,
+      workspaceUi ? h(workspaceUi.Diagnostics, { state, store }) : null,
       h(Toasts, { store, state }),
     )
   }
@@ -2985,11 +3542,16 @@ function createPptApp(options) {
        * 暴露出来才能测「ready 解析前就卸载 → 不得再订阅」这条泄漏回归。
        */
       watchAi,
+      CanvasPane,
+      LegacyCanvasPane,
+      AiPane,
+      normalizeRegion,
+      captureRegionScreenshot,
       /**
        * 面板动作（send / newSession / openPath …）。
        * 测试用：发送后在 rev 推进时是否释放 sending，只能靠真实调用 send() 验证。
        */
-      get actions() { return actionsRef.current },
+      get actions() { return activeActions },
       /** 展开元素直到宿主标签（例如 'button' / 'div'）。 */
       renderToTag(element, depth = 0) {
         if (element === null || element === undefined || depth > 16) return null

@@ -10,6 +10,8 @@ tools/_scdir/
 tools/_*.js
 # 依赖
 node_modules/
+.npm-cache/
+test-artifacts/
 # 系统杂物
 Thumbs.db
 Desktop.ini

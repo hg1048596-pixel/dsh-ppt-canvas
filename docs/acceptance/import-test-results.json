@@ -1,0 +1,144 @@
+{
+  "suites": [
+    {
+      "passed": 40,
+      "failed": 0,
+      "total": 40,
+      "name": "engine"
+    },
+    {
+      "passed": 9,
+      "failed": 0,
+      "total": 9,
+      "name": "concurrency"
+    },
+    {
+      "passed": 33,
+      "failed": 0,
+      "total": 33,
+      "name": "api"
+    },
+    {
+      "passed": 26,
+      "failed": 0,
+      "total": 26,
+      "name": "client"
+    },
+    {
+      "passed": 4,
+      "failed": 0,
+      "total": 4,
+      "name": "css"
+    },
+    {
+      "passed": 6,
+      "failed": 0,
+      "total": 6,
+      "name": "no-window"
+    },
+    {
+      "passed": 10,
+      "failed": 0,
+      "total": 10,
+      "name": "host-load"
+    },
+    {
+      "passed": 9,
+      "failed": 0,
+      "total": 9,
+      "name": "render"
+    },
+    {
+      "passed": 21,
+      "failed": 0,
+      "total": 21,
+      "name": "region-host"
+    },
+    {
+      "passed": 19,
+      "failed": 0,
+      "total": 19,
+      "name": "annotations-host"
+    },
+    {
+      "passed": 9,
+      "failed": 0,
+      "total": 9,
+      "name": "annotations-client"
+    },
+    {
+      "passed": 18,
+      "failed": 0,
+      "total": 18,
+      "name": "import-host"
+    },
+    {
+      "passed": 22,
+      "failed": 0,
+      "total": 22,
+      "name": "import-client"
+    },
+    {
+      "passed": 15,
+      "failed": 0,
+      "total": 15,
+      "name": "import-browser"
+    },
+    {
+      "passed": 13,
+      "failed": 0,
+      "total": 13,
+      "name": "prompt-images"
+    },
+    {
+      "passed": 15,
+      "failed": 0,
+      "total": 15,
+      "name": "region-browser"
+    },
+    {
+      "passed": 15,
+      "failed": 0,
+      "total": 15,
+      "name": "native-canvas"
+    },
+    {
+      "passed": 19,
+      "failed": 0,
+      "total": 19,
+      "name": "workbench-browser"
+    },
+    {
+      "passed": 18,
+      "failed": 0,
+      "total": 18,
+      "name": "mac-platform"
+    },
+    {
+      "passed": 6,
+      "failed": 0,
+      "total": 6,
+      "name": "mac-interaction"
+    },
+    {
+      "passed": 10,
+      "failed": 0,
+      "total": 10,
+      "name": "dsh-simulation"
+    }
+  ],
+  "command": "node tools/test-all.mjs",
+  "clientBundleSha256": "11ed2eea3c5d3f8f69cc0a4f997fb212b34e6302b0f5f1b8d77300e11528c471",
+  "date": "2026-11-14",
+  "suiteCount": 21,
+  "newImportChecks": 55,
+  "macAndDsh": "simulation by user agreement",
+  "failed": 0,
+  "skipped": 0,
+  "retainedChecks": 281,
+  "newDshSidebarDropCheck": 1,
+  "total": 337,
+  "published": false,
+  "packageDryRunEntries": 28,
+  "sync": "passed"
+}

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="112" viewBox="0 0 112 112" fill="none">
+  <title>dsh-ppt-canvas</title>
+  <desc>A presentation canvas with an annotation marker.</desc>
+  <rect x="4" y="4" width="104" height="104" rx="24" fill="#F8FAFF" stroke="#DCE5F5" stroke-width="2"/>
+  <g stroke="#2563EB" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="25" y="27" width="62" height="43" rx="6" fill="white"/>
+    <path d="M56 71V82M43 88L56 81L69 88"/>
+    <path d="M37 41H63M37 50H74M37 59H54"/>
+  </g>
+  <circle cx="83" cy="29" r="11" fill="#2563EB" stroke="#F8FAFF" stroke-width="3"/>
+  <path d="M80 26L83 24V34M80 34H86" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

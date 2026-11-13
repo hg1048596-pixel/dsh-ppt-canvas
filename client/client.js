@@ -284,42 +284,110 @@ window.__ModuleLoader__?.load({ id: 'dsh-ppt-canvas', factory: (require) => {
     /** 面板按节拍读取的接口。 */
     const aiSnapshot = () => ({ ...aiState })
 
+    // PromptContentPart is the host's wire contract: image data is canonical base64,
+    // not an image_url or a data URL. Keep local limits even when a host projection is
+    // unavailable; the host remains authoritative for image/model admission.
+    const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+    const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+    const MAX_MESSAGE_IMAGE_BYTES = 20 * 1024 * 1024
+    const MAX_MESSAGE_IMAGES = 4
+
+    const preparePromptContent = (text, images, limits) => {
+      const invalid = (message, reason = 'INVALID_IMAGE') => ({
+        ok: false,
+        error: { code: 'session/attachment-invalid', message, details: { reason } },
+      })
+      if (typeof text !== 'string') return { ok: false, error: { code: 'bad-prompt', message: '修改要求必须是文字' } }
+      if (!Array.isArray(images)) return invalid('截图附件格式不正确')
+      const maxCount = Math.min(MAX_MESSAGE_IMAGES, Number.isFinite(limits?.maxImagesPerMessage) ? limits.maxImagesPerMessage : MAX_MESSAGE_IMAGES)
+      const maxBytes = Math.min(MAX_IMAGE_BYTES, Number.isFinite(limits?.maxImageBytes) ? limits.maxImageBytes : MAX_IMAGE_BYTES)
+      const maxTotal = Math.min(MAX_MESSAGE_IMAGE_BYTES, Number.isFinite(limits?.maxMessageImageBytes) ? limits.maxMessageImageBytes : MAX_MESSAGE_IMAGE_BYTES)
+      if (images.length > maxCount) return invalid(`一次最多发送 ${maxCount} 张截图`, 'TOO_MANY_IMAGES')
+      const content = [{ type: 'text', text }]
+      let totalBytes = 0
+      for (const image of images) {
+        if (image === null || typeof image !== 'object' || !IMAGE_MEDIA_TYPES.includes(image.mediaType)
+          || (Array.isArray(limits?.mediaTypes) && !limits.mediaTypes.includes(image.mediaType))) {
+          return invalid('截图须为 PNG、JPEG、WebP 或 GIF 图片', 'IMAGE_TYPE_MISMATCH')
+        }
+        const data = image.data
+        if (typeof data !== 'string' || data.length === 0 || data.length % 4 !== 0) return invalid('截图编码无效，请重新框选')
+        // Check the size before scanning or decoding a potentially large attachment.
+        if (data.length > Math.ceil(maxBytes / 3) * 4) return invalid('截图过大，请缩小截图分辨率后重试', 'IMAGE_TOO_LARGE')
+        const padding = data.endsWith('==') ? 2 : (data.endsWith('=') ? 1 : 0)
+        const body = padding === 0 ? data : data.slice(0, -padding)
+        if (/[^A-Za-z0-9+/]/.test(body)) return invalid('截图编码无效，请重新框选')
+        const bytes = data.length / 4 * 3 - padding
+        if (bytes <= 0) return invalid('截图为空，请重新框选')
+        if (bytes > maxBytes) return invalid('截图过大，请缩小截图分辨率后重试', 'IMAGE_TOO_LARGE')
+        totalBytes += bytes
+        if (totalBytes > maxTotal) return invalid('截图总大小超过限制，请减少图片或降低分辨率', 'IMAGES_TOO_LARGE')
+        content.push({ type: 'image', mediaType: image.mediaType, data,
+          ...(typeof image.name === 'string' && image.name !== '' ? { name: image.name.slice(0, 160) } : {}) })
+      }
+      return { ok: true, content }
+    }
+
+    const promptFailure = (failure, fallback = '会话没有接受这条指令') => {
+      const code = typeof failure?.code === 'string' ? failure.code : 'prompt-failed'
+      const reason = failure?.details?.reason
+      const message = reason === 'MODEL_DOES_NOT_SUPPORT_IMAGES'
+        ? '当前会话模型不支持图片，请在 DSH 中切换支持图片的模型后重试；截图和修改要求仍保留'
+        : (typeof failure?.message === 'string' && failure.message !== '' ? failure.message : fallback)
+      return { ok: false, error: { code, message, ...(failure?.details === undefined ? {} : { details: failure.details }) } }
+    }
+
     /**
      * prompt：给定会话 id 就投递。连不上或投递失败都返回结构化错误。
      * @param {string} text
      * @param {string} sessionId
+     * @param {{mediaType:string,data:string,name?:string}[]} images canonical base64 images
      */
     const promptTo = promptSessions === undefined || typeof promptSessions.retain !== 'function'
       ? null
-      : async (text, sessionId, alreadyHealed = false) => {
+      : async (text, sessionId, images = [], alreadyHealed = false) => {
           if (typeof sessionId !== 'string' || sessionId === '') {
             return { ok: false, error: { code: 'no-session', message: '还没有连接会话' } }
           }
+          const prepared = preparePromptContent(text, images)
+          if (!prepared.ok) return prepared
           let reference
           try {
             reference = promptSessions.retain(sessionId, { source: 'controllerOperation' })
             const binding = await reference.ready
+            let limits
+            if (images.length > 0) {
+              try { limits = binding.session.projections?.faceOf?.('imageLimits')?.getSnapshot?.() } catch { /* older hosts can omit this projection */ }
+            }
+            const checked = limits === undefined ? prepared : preparePromptContent(text, images, limits)
+            if (!checked.ok) return checked
             const requestId = `ppt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
             // 'queue'：当前有回合在跑时排队，不打断它。
-            const result = await binding.session.prompt([{ type: 'text', text }], 'queue', undefined, requestId)
+            const result = await binding.session.prompt(checked.content, 'queue', undefined, requestId)
             if (result !== null && typeof result === 'object' && result.ok === true) {
               diag = `已投递到 ${sessionId}`
               return { ok: true }
             }
             const failure = result?.error ?? {}
-            diag = `投递被拒：${failure.code ?? 'unknown'} ${failure.message ?? ''}`
-            return { ok: false, error: { code: failure.code ?? 'rejected', message: failure.message ?? '会话没有接受这条指令' } }
+            if (!alreadyHealed && failure.code === 'session/not-found') {
+              const picked = healStaleSession(sessionId)
+              if (picked !== null && picked !== sessionId) return promptTo(text, picked, images, true)
+            }
+            const rejected = promptFailure(failure)
+            diag = `投递被拒：${rejected.error.code} ${rejected.error.message}`
+            return rejected
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
             // 面板记着的会话 id 在宿主侧已不存在：自动改连最新会话并重试一次。
-            if (!alreadyHealed && /unknown session/i.test(message)) {
+            if (!alreadyHealed && (error?.code === 'session/not-found' || /unknown session/i.test(message))) {
               const picked = healStaleSession(sessionId)
               if (picked !== null && picked !== sessionId) {
-                return promptTo(text, picked, true)
+                return promptTo(text, picked, images, true)
               }
             }
-            diag = `投递失败：${message}`
-            return { ok: false, error: { code: 'prompt-failed', message } }
+            const rejected = promptFailure(error, message)
+            diag = `投递失败：${rejected.error.message}`
+            return rejected
           } finally {
             try { reference?.release() } catch { /* 释放失败不影响本次结果 */ }
           }
@@ -433,76 +501,16 @@ window.__ModuleLoader__?.load({ id: 'dsh-ppt-canvas', factory: (require) => {
      * 触发浏览器/Electron 的原生文件对话框 —— DSH 自己的输入框就是这么做的
      * （`filePicker.open()` 的实现就是 `fileInputRef.current?.click()`）。
      *
-     * 拿到 `File` 之后有两条路：
-     *   1. Electron 会给 `file.path`（真实绝对路径）—— 直接用，省一次传输；
-     *   2. 标准 DOM 没有路径 —— 读成 base64 交给 Host，由 Host 落到托管目录再打开
-     *      （插件是按路径读写文件的）。
+     * 文件选择与拖入共用导入器：优先宿主 pathFor(File) 桥，兼容 file.path，
+     * 没有原始路径时读取真实内容并打开持久保存的导入副本。
      *
-     * @returns {Promise<{ name?: string, path?: string, content?: string } | null>} 取消时为 null
+     * @returns {Promise<{name:string,file:File}|null>} 取消时为 null
      */
-    const pickPptx = () => new Promise((resolve, reject) => {
-      let input
-      try {
-        input = document.createElement('input')
-      } catch (error) {
-        reject(new Error(`无法创建文件输入元素：${error instanceof Error ? error.message : String(error)}`))
-        return
-      }
-      input.type = 'file'
-      input.accept = '.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation'
-      input.style.display = 'none'
-      let settled = false
-      let focusTimer = null
-      // 注意：这里必须用全局 `window`。`apply` 作用域里没有 `win`
-      // （那只是 createPptApp 内部的局部变量），曾经写 `win.addEventListener`
-      // 抛 ReferenceError 被空 catch 吞掉 → 取消对话框后 Promise 永不 resolve，
-      // 界面没有任何反馈，隐藏的 <input> 还留在 body 里。
-      const view = window
-      const cleanup = () => {
-        if (focusTimer !== null) { try { clearTimeout(focusTimer) } catch { /* 忽略 */ } focusTimer = null }
-        try { view.removeEventListener('focus', onFocus) } catch { /* 忽略 */ }
-        try { input.remove() } catch { /* 已经被移除 */ }
-      }
-      const finish = (value, error) => {
-        if (settled) return
-        settled = true
-        cleanup()
-        if (error !== undefined) reject(error)
-        else resolve(value)
-      }
-      input.addEventListener('change', () => {
-        const file = input.files?.[0]
-        if (file === undefined || file === null) { finish(null); return }
-        if (typeof file.path === 'string' && file.path !== '') {
-          finish({ path: file.path, name: file.name })
-          return
-        }
-        const reader = new FileReader()
-        // 失败也要收尾，否则 input 留在 DOM、Promise 挂着。
-        reader.onerror = () => finish(null, new Error('读取所选文件失败'))
-        reader.onload = () => {
-          const url = String(reader.result ?? '')
-          const comma = url.indexOf(',')
-          finish({ name: file.name, content: comma === -1 ? '' : url.slice(comma + 1) })
-        }
-        reader.readAsDataURL(file)
-      })
-      // 用户点「取消」时浏览器不发 change（现代浏览器会发 cancel 事件）。
-      input.addEventListener('cancel', () => finish(null))
-      // 兼容：窗口重新聚焦后再等一小会儿收尾，避免 Promise 永远挂着。
-      function onFocus() {
-        try { view.removeEventListener('focus', onFocus) } catch { /* 忽略 */ }
-        focusTimer = setTimeout(() => { if (!settled) finish(null) }, 800)
-      }
-      try { view.addEventListener('focus', onFocus) } catch { /* 容器可能不支持 */ }
-      document.body.appendChild(input)
-      input.click()
-    })
+    const fileIntake = createPptImport({ React, win: window, doc: document })
+    const pickPptx = () => fileIntake.pickFile()
 
     /**
-     * 目录浏览。**这是选 .pptx 的唯一可行入口**：宿主没有选文件的对话框
-     * （`pickDirectory` 按设计只给目录，桌面端 Electron 也只注册了 openDirectory），
-     * 所以面板自己列目录、只把 .pptx 作为可打开项。
+     * 原生文件选择不可用时的目录浏览后备入口。
      * 省略 path 即宿主主目录。
      * @param {string} [path]
      */
@@ -567,13 +575,18 @@ window.__ModuleLoader__?.load({ id: 'dsh-ppt-canvas', factory: (require) => {
     }
 
     // 侧边栏底部：打开画布的入口按钮
+    const SidebarAction = (props) => {
+      const dropProps = fileIntake.useDropSurface({ store: installed.store })
+      return React.createElement('button', {
+        className: 'dsh-ppt-footbtn',
+        title: '打开 PPT 画布，也可将 .pptx 文件拖到这里',
+        ...dropProps,
+        onClick: () => installed.openPanel(),
+      }, props?.wide === true ? '▦ PPT 画布' : '▦')
+    }
     slots.inject('sidebar.footer.action', () => slots.register(
       { name: 'sidebar.footer.action', id: 'ppt-canvas', order: 62, label: 'PPT 画布' },
-      (props) => React.createElement('button', {
-        className: 'dsh-ppt-footbtn',
-        title: '打开 PPT 协同编辑画布',
-        onClick: () => installed.openPanel(),
-      }, props !== null && props !== undefined && props.wide === true ? '▦ PPT 画布' : '▦'),
+      (props) => React.createElement(SidebarAction, props ?? {}),
     ))
 
     // 全屏浮层：画布主体（点击穿透由 CSS 控制）

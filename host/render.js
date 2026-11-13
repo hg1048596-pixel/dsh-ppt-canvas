@@ -10,7 +10,7 @@
 //      「把目标页提升为第 1 页」再渲染。
 //   2. PowerPoint COM 在本机打不开文件（受保护视图），所以走 LibreOffice。
 //
-// 提升方式：只替换包内 slide1.xml 的内容（连它的 .rels 一起换成目标页的），
+// 提升方式：替换包内实际首页部件的内容（连它的 .rels 一起换成目标页的），
 // 文件名与 presentation.xml 都不动，因此不需要改 Content_Types 或 sldIdLst。
 
 import { createHash } from 'node:crypto'
@@ -18,6 +18,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { parseXml, childOf, childrenOf, getAttr } from './xml.js'
+import { profileFileUrl } from './platform-paths.js'
 
 /** LibreOffice 可执行文件的候选位置（本机实测第一项存在）。 */
 const SOFFICE_CANDIDATES = [
@@ -52,8 +54,8 @@ function cacheDir() {
  * 把包内第 page 页的内容提升为第 1 页，写成一份单页演示文稿。
  *
  * 只替换两份部件：
- *   - `ppt/slides/slide1.xml`      ← 目标页的 XML
- *   - `ppt/slides/_rels/slide1.xml.rels` ← 目标页的 rels（媒体与版式的引用都在这）
+ *   - 实际首页的 slide XML ← 目标页的 XML
+ *   - 实际首页的 rels ← 目标页的 rels（媒体与版式的引用都在这）
  * 其余部件（版式、母版、主题、媒体）原样保留，所以版式引用依然有效。
  *
  * @param {Map<string, Buffer|Uint8Array>} entries 原始包
@@ -75,6 +77,28 @@ export function resolveSlidePart(page, slideParts) {
   return `ppt/slides/slide${page}.xml`
 }
 
+function firstDisplayedPart(entries) {
+  try {
+    const presentation = parseXml(Buffer.from(entries.get('ppt/presentation.xml')).toString('utf8'))
+    const first = childrenOf(childOf(presentation, 'p:sldIdLst'), 'p:sldId')[0]
+    const id = getAttr(first, 'r:id')
+    const rels = parseXml(Buffer.from(entries.get('ppt/_rels/presentation.xml.rels')).toString('utf8'))
+    const rel = childrenOf(rels, 'Relationship').find(node => getAttr(node, 'Id') === id)
+    const target = getAttr(rel, 'Target')
+    if (typeof target === 'string') {
+      const segments = target.startsWith('/') ? target.slice(1).split('/') : ['ppt', ...target.split('/')]
+      const normalized = []
+      for (const segment of segments) {
+        if (segment === '..') normalized.pop()
+        else if (segment !== '.' && segment !== '') normalized.push(segment)
+      }
+      const part = normalized.join('/')
+      if (entries.has(part)) return part
+    }
+  } catch { /* Older minimal fixtures use the conventional first part. */ }
+  return 'ppt/slides/slide1.xml'
+}
+
 export function promoteSlide(entries, page, slideParts) {
   const part = resolveSlidePart(page, slideParts)
   if (typeof part !== 'string' || part === '') {
@@ -93,12 +117,15 @@ export function promoteSlide(entries, page, slideParts) {
   }
   const order = []
   const out = new Map()
+  // LibreOffice exports the first DISPLAYED slide, which may have been reordered.
+  const targetPart = firstDisplayedPart(entries)
   for (const [name, bytes] of entries) {
     const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
     order.push(name)
-    out.set(name, name === 'ppt/slides/slide1.xml' ? Buffer.from(slideXml) : buffer)
+    out.set(name, name === targetPart ? Buffer.from(slideXml) : buffer)
   }
-  const targetRels = 'ppt/slides/_rels/slide1.xml.rels'
+  const targetSlash = targetPart.lastIndexOf('/')
+  const targetRels = `${targetPart.slice(0, targetSlash)}/_rels/${targetPart.slice(targetSlash + 1)}.rels`
   const rels = entries.get(fromRels)
   if (rels !== undefined) {
     if (!out.has(targetRels)) order.push(targetRels)
@@ -106,7 +133,18 @@ export function promoteSlide(entries, page, slideParts) {
   } else {
     out.delete(targetRels)
   }
-  return { order, entries: out }
+  return { order: order.filter(name => out.has(name)), entries: out, touchedParts: new Set([targetPart, targetRels]) }
+}
+
+/** All package dependencies affect rendering, even when the slide XML stays unchanged. */
+export function renderContentHash(entries) {
+  const hash = createHash('sha256')
+  for (const name of [...entries.keys()].sort()) {
+    const bytes = Buffer.from(entries.get(name))
+    hash.update(`${Buffer.byteLength(name)}:${name}:${bytes.length}:`)
+    hash.update(bytes)
+  }
+  return hash.digest('hex')
 }
 
 /** 跑一次 soffice 转换（Promise 化）。 */
@@ -129,7 +167,7 @@ function runSoffice(soffice, args, timeoutMs) {
 /**
  * 渲染一页为 PNG 字节（带磁盘缓存）。
  *
- * 缓存键含**源文件 mtime 与大小**，所以文件被改过（AI 落盘、外部编辑）就会重渲染。
+ * 缓存键含全包内容指纹，主题、版式、关系表或图片变化时也会重新渲染。
  *
  * @param {object} options
  * @param {string} options.file 源 pptx 路径
@@ -147,17 +185,12 @@ export async function renderSlidePng({ file, entries, page, width = 1600, slideP
     throw error
   }
 
-  // 缓存键必须用**该页内容**而不是磁盘 mtime：
+  // 缓存键必须用**全包内容**而不是磁盘 mtime：
   // 渲染输入是内存里的 buffer，而 mtime 可能已经变了（PowerPoint 刚保存过但 store
   // 还没 reload）。用 mtime 会把「旧 buffer 渲出的图」按「新 mtime」缓存，
   // 之后 reload 时 mtime 没再变，反而一直命中这张错图。
   const partName = resolveSlidePart(page, slideParts)
-  const partBytes = entries.get(partName)
-  const contentHash = createHash('sha1')
-    .update(partBytes === undefined ? Buffer.alloc(0) : Buffer.from(partBytes))
-    .update(String(width))
-    .digest('hex')
-    .slice(0, 12)
+  const contentHash = renderContentHash(entries)
   const key = createHash('sha1')
     .update(`${file}|${partName}|${contentHash}|${page}|${width}`)
     .digest('hex')
@@ -174,17 +207,15 @@ export async function renderSlidePng({ file, entries, page, width = 1600, slideP
   // 共用带来的并发抢锁问题由 api.js 的 renderQueue（同时只跑一个）解决。
   const profileDir = join(dir, 'profile')
   mkdirSync(profileDir, { recursive: true })
-  const profileUri = `file:///${profileDir.replace(/\\/g, '/')}`
+  const profileUri = profileFileUrl(profileDir)
 
   const promoted = promoteSlide(entries, page, slideParts)
   const { writeZip } = await import('./zip.js')
   // 暂存包也走**原样复制**：未修改的部件不必重新 deflate。
-  // 只有被提升的那个 slide（以及它的 rels）会换成新内容。
-  const TARGET_SLIDE = 'ppt/slides/slide1.xml'
-  const TARGET_RELS = 'ppt/slides/_rels/slide1.xml.rels'
+  // 只有实际首页的 slide（以及它的 rels）会换成新内容。
   const buffer = writeZip(promoted.order.map(name => {
     const verbatim = rawOf?.get(name)
-    const rewritten = name === TARGET_SLIDE || name === TARGET_RELS
+    const rewritten = promoted.touchedParts.has(name)
     if (!rewritten && verbatim !== undefined) {
       return { name, raw: verbatim.raw, method: verbatim.method, usize: verbatim.usize, crc32: verbatim.crc32 }
     }

@@ -52,7 +52,11 @@ export function readAppSource() {
   const docEnd = before.lastIndexOf('*/')
   const docStart = docEnd === -1 ? -1 : before.lastIndexOf('/**', docEnd)
   const doc = docStart === -1 ? '' : before.slice(docStart, docEnd + 2)
-  return { doc, code: body, combined: `${doc}\n${body}` }
+  const components = ['import.js', 'annotations.js', 'canvas.js', 'workspace-ui.js']
+    .filter(name => existsSync(join(ROOT, 'client', name)))
+    .map(name => readFileSync(join(ROOT, 'client', name), 'utf8').replace(/^export\s*\{[^}]*\}\s*;?\s*$/gm, ''))
+    .join('\n')
+  return { doc, code: body, combined: `${doc}\n${body}\n${components}` }
 }
 
 /** 用 payload 替换标记之间的内容（payload 每行按 indent 缩进）。 */

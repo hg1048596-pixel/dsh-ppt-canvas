@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deckKeyOf } from './pptx-read.js'
+import { canonicalDocumentPath } from './platform-paths.js'
 
 const MAX_SNAPSHOTS = 50
 
@@ -87,7 +88,7 @@ export function createHistory() {
   const decks = new Map()
 
   const ensure = (filePath) => {
-    const key = join(filePath).toLowerCase()
+    const key = canonicalDocumentPath(filePath)
     let history = decks.get(key)
     if (history === undefined) {
       history = new DeckHistory(filePath)
@@ -211,7 +212,7 @@ export function createHistory() {
 
     /** 丢弃一个 deck 的全部快照与内存记录。 */
     forget(filePath) {
-      const key = join(filePath).toLowerCase()
+      const key = canonicalDocumentPath(filePath)
       const history = decks.get(key)
       if (history !== undefined) {
         try {

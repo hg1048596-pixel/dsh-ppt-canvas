@@ -1,0 +1,633 @@
+{
+  "generatedAt": "2026-11-13T21:28:06.497Z",
+  "scope": "Actual Windows Chromium, React, Host API, LibreOffice and isolated PPTX files; Mac OS, DSH and model transport are simulations; no native Mac or paid/live model execution.",
+  "initialFullRun": {
+    "command": "npm test",
+    "exitCode": 1,
+    "log": "full-test.log",
+    "suiteCount": 25,
+    "passedSuites": 24,
+    "failedSuites": 1,
+    "checks": {
+      "total": 382,
+      "passed": 381,
+      "failed": 1,
+      "skipped": 0
+    },
+    "reason": "One pre-existing mac-interaction assertion still rounded zoom to two decimal places. The product now correctly retains continuous precision; all other suites and sync passed."
+  },
+  "targetedRuns": [
+    {
+      "command": "node tests/mac-interaction.test.mjs",
+      "exitCode": 0,
+      "log": "mac-interaction-retest.log",
+      "changes": "Only the obsolete test expectation was updated to the full exponential value with 1e-10 numeric tolerance; actual Meta event, DOM wheel delta, and <=1 CSS px pointer-anchor assertions remain verified.",
+      "checks": {
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0
+      }
+    }
+  ],
+  "finalCoverage": {
+    "basis": "Unaffected suites from the initial full run plus the targeted final pass for the changed Mac test. This is not a claim that the initial npm test had zero failures.",
+    "testSuites": 24,
+    "syncCheck": true,
+    "checks": {
+      "total": 382,
+      "passed": 382,
+      "failed": 0,
+      "skipped": 0
+    },
+    "previousReportedChecks": 337,
+    "addedChecks": 45
+  },
+  "suites": [
+    {
+      "name": "engine",
+      "initial": {
+        "status": "OK",
+        "total": 41,
+        "passed": 41,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 41,
+        "passed": 41,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "concurrency",
+      "initial": {
+        "status": "OK",
+        "total": 9,
+        "passed": 9,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 9,
+        "passed": 9,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "api",
+      "initial": {
+        "status": "OK",
+        "total": 33,
+        "passed": 33,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 33,
+        "passed": 33,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "client",
+      "initial": {
+        "status": "OK",
+        "total": 26,
+        "passed": 26,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 26,
+        "passed": 26,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "css",
+      "initial": {
+        "status": "OK",
+        "total": 4,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 4,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "no-window",
+      "initial": {
+        "status": "OK",
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "host-load",
+      "initial": {
+        "status": "OK",
+        "total": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "render",
+      "initial": {
+        "status": "OK",
+        "total": 9,
+        "passed": 9,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 9,
+        "passed": 9,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "region-host",
+      "initial": {
+        "status": "OK",
+        "total": 21,
+        "passed": 21,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 21,
+        "passed": 21,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "annotations-host",
+      "initial": {
+        "status": "OK",
+        "total": 19,
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 19,
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "annotations-client",
+      "initial": {
+        "status": "OK",
+        "total": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "import-host",
+      "initial": {
+        "status": "OK",
+        "total": 18,
+        "passed": 18,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 18,
+        "passed": 18,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "import-client",
+      "initial": {
+        "status": "OK",
+        "total": 22,
+        "passed": 22,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 22,
+        "passed": 22,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "import-browser",
+      "initial": {
+        "status": "OK",
+        "total": 15,
+        "passed": 15,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 15,
+        "passed": 15,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "prompt-images",
+      "initial": {
+        "status": "OK",
+        "total": 13,
+        "passed": 13,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 13,
+        "passed": 13,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "region-browser",
+      "initial": {
+        "status": "OK",
+        "total": 15,
+        "passed": 15,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 15,
+        "passed": 15,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "native-canvas",
+      "initial": {
+        "status": "OK",
+        "total": 21,
+        "passed": 21,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 21,
+        "passed": 21,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "workbench-browser",
+      "initial": {
+        "status": "OK",
+        "total": 19,
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 19,
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "ui-polish",
+      "initial": {
+        "status": "OK",
+        "total": 13,
+        "passed": 13,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 13,
+        "passed": 13,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "polish-browser",
+      "initial": {
+        "status": "OK",
+        "total": 16,
+        "passed": 16,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 16,
+        "passed": 16,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "edit-continuity",
+      "initial": {
+        "status": "OK",
+        "total": 8,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 8,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "mac-platform",
+      "initial": {
+        "status": "OK",
+        "total": 18,
+        "passed": 18,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 18,
+        "passed": 18,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "mac-interaction",
+      "initial": {
+        "status": "FAIL",
+        "total": 6,
+        "passed": 5,
+        "failed": 1,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "mac-interaction-retest.log"
+      }
+    },
+    {
+      "name": "dsh-simulation",
+      "initial": {
+        "status": "OK",
+        "total": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    },
+    {
+      "name": "sync",
+      "initial": {
+        "status": "OK",
+        "total": 0,
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "final": {
+        "status": "OK",
+        "total": 0,
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0,
+        "provenance": "full-test.log"
+      }
+    }
+  ],
+  "bundleSha256": "1a35943570c23a7a903fbf7edbd365fbfcff0aaf90454260db91a28a4904c091",
+  "performance": {
+    "workbench": [
+      {
+        "pages": 100,
+        "objects": 5000,
+        "inputToDomP95": 9,
+        "inputToVisibleP95": 12.300000000745058,
+        "frameIntervalP95": 12.300000000745058,
+        "zoomDriftCssPx": 0.6613858110736892,
+        "samples": 60,
+        "dpr": 1,
+        "fixture": "benchmark-100x50.pptx",
+        "fixtureBytes": 208353,
+        "fixtureSha256": "c8e0c39080e4792d66bb34c366f6ae317dc6ceca3a466b5b46f7b7b8e3e06a04",
+        "backgroundRendererRequested": true
+      }
+    ],
+    "polish": [
+      {
+        "kind": "micro-wheel",
+        "platform": "MacIntel",
+        "sameFrame": {
+          "zoom": 0.8305695976654601,
+          "drift": 0.2749030437253069
+        },
+        "separateFrames": {
+          "zoom": 0.8305695976654622,
+          "drift": 0.39024996200085466
+        },
+        "aggregate": {
+          "zoom": 0.8305695976654601,
+          "drift": 0.44700301510784385
+        },
+        "expected": 0.8305695976654601,
+        "dpr": 2
+      },
+      {
+        "kind": "micro-wheel",
+        "platform": "Win32",
+        "sameFrame": {
+          "zoom": 0.8305695976654601,
+          "drift": 0.2749030437253069
+        },
+        "separateFrames": {
+          "zoom": 0.8305695976654622,
+          "drift": 0.39024996200085466
+        },
+        "aggregate": {
+          "zoom": 0.8305695976654601,
+          "drift": 0.44700301510784385
+        },
+        "expected": 0.8305695976654601,
+        "dpr": 1
+      },
+      {
+        "kind": "gradient-alpha",
+        "variant": "varying",
+        "isolateAlpha": true,
+        "background": "linear-gradient(rgba(23, 70, 162, 0.5) 0%, rgba(35, 68, 159, 0.518) 6.25%, rgba(47, 67, 156, 0.537) 12.5%, rgba(59, 65, 153, 0.557) 18.75%, rgba(71, 63, 151, 0.576) 25%, rgba(83, 62, 148, 0.592) 31.25%, rgba(95, 60, 145, 0.61) 37.5%, rgba(107, 58, 142, 0.63) 43.75%, rgba(119, 57, 139, 0.65) 50%, rgba(131, 55, 136, 0.67) 56.25%, rgba(143, 53, 133, 0.686) 62.5%, rgba(155, 51, 130, 0.706) 68.75%, rgba(167, 50, 128, 0.725) 75%, rgba(179, 48, 125, 0.745) 81.25%, rgba(191, 46, 122, 0.76) 87.5%, rgba(203, 45, 119, 0.78) 93.75%, rgba(215, 43, 116, 0.8) 100%)",
+        "borderWidth": "0px",
+        "outlineColor": "rgb(22, 163, 74)",
+        "outlineWidth": "4px",
+        "outlineOpacity": "0.75",
+        "pngColors": [
+          [
+            143,
+            146,
+            196
+          ],
+          [
+            168,
+            120,
+            175
+          ],
+          [
+            207,
+            93,
+            151
+          ],
+          [
+            247,
+            248,
+            250
+          ]
+        ],
+        "domColors": [
+          [
+            142,
+            145,
+            196
+          ],
+          [
+            168,
+            120,
+            174
+          ],
+          [
+            208,
+            92,
+            151
+          ],
+          [
+            247,
+            248,
+            250
+          ]
+        ],
+        "channelDrift": 1
+      },
+      {
+        "kind": "100x50-pan-zoom",
+        "pages": 100,
+        "objects": 5000,
+        "panInputToDomP95": 6.399999998509884,
+        "zoomInputToDomP95": 9.199999999254942,
+        "panInputToVisibleFrameP95": 12.5,
+        "zoomInputToVisibleFrameP95": 15.700000002980232,
+        "frameIntervalP95": 15.299999997019768,
+        "zoomDriftCssPx": 0.3829379929876521,
+        "panSamples": 60,
+        "zoomSamples": 60,
+        "dpr": 1,
+        "fixtureBytes": 208353,
+        "fixtureSha256": "c8e0c39080e4792d66bb34c366f6ae317dc6ceca3a466b5b46f7b7b8e3e06a04",
+        "backgroundRendererRequested": true
+      }
+    ]
+  },
+  "knownLimits": {
+    "themeEffects": "The lightweight DOM bridge does not reproduce inherited theme shadows. Controlled diagnostic screenshots and measured differences are retained in gradient-diagnostics.json; the fill-alpha comparison disables that separate inherited shadow effect."
+  },
+  "artifacts": {
+    "pngCount": 54
+  }
+}

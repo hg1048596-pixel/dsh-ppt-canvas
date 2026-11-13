@@ -9,7 +9,7 @@
 //  - 不认识的属性一律不解析，但绝不丢弃（写入层在原树上改，见 pptx-write.js）。
 
 import { createHash } from 'node:crypto'
-import { resolve } from 'node:path'
+import { canonicalDocumentPath } from './platform-paths.js'
 import { readZipEntries } from './zip.js'
 import {
   parseXml, findAll, findFirst, childrenOf, childOf, textOf, getAttr, isElement,
@@ -54,7 +54,7 @@ export function pxToEmu(value) {
 
 /** 稳定 12 位十六进制 deckKey（媒体路由用）。 */
 export function deckKeyOf(filePath) {
-  const canonical = resolve(filePath).replace(/\\/g, '/').toLowerCase()
+  const canonical = canonicalDocumentPath(filePath)
   return createHash('sha1').update(canonical).digest('hex').slice(0, 12)
 }
 
@@ -264,6 +264,12 @@ const PRST_COLORS = {
 }
 
 /** 解析填充。 */
+function colorAlpha(container) {
+  if (!container) return {}
+  const alpha = findFirst(container, 'a:alpha')
+  const value = alpha === undefined ? NaN : Number(getAttr(alpha, 'val'))
+  return Number.isFinite(value) ? { alpha: Math.max(0, Math.min(1, value / 100000)) } : {}
+}
 function readFill(spPr, theme) {
   if (spPr === undefined) return { type: 'inherit', color: null }
   const noFill = childOf(spPr, 'a:noFill')
@@ -271,7 +277,7 @@ function readFill(spPr, theme) {
   const solid = childOf(spPr, 'a:solidFill')
   if (solid !== undefined) {
     const color = colorFromColorContainer(solid, theme)
-    return { type: color === null ? 'inherit' : 'solid', color }
+    return { type: color === null ? 'inherit' : 'solid', color, ...colorAlpha(solid) }
   }
   const grad = childOf(spPr, 'a:gradFill')
   if (grad !== undefined) {
@@ -279,7 +285,7 @@ function readFill(spPr, theme) {
     for (const gs of findAll(grad, 'a:gs')) {
       const position = Number(getAttr(gs, 'pos'))
       const color = colorFromColorContainer(gs, theme)
-      stops.push({ pos: Number.isFinite(position) ? position / 100000 : 0, color: color ?? '#FFFFFF' })
+      stops.push({ pos: Number.isFinite(position) ? position / 100000 : 0, color: color ?? '#FFFFFF', ...colorAlpha(gs) })
     }
     const lin = findFirst(grad, 'a:lin')
     const angle = lin === undefined ? 90 : Number(getAttr(lin, 'ang')) / 60000
@@ -302,13 +308,14 @@ function readLine(spPr, theme) {
   if (spPr === undefined) return null
   const ln = childOf(spPr, 'a:ln')
   if (ln === undefined) return null
-  if (childOf(ln, 'a:noFill') !== undefined) return null
+  if (childOf(ln, 'a:noFill') !== undefined) return { type: 'none', color: null, width: 0, dash: 'solid' }
   const solid = childOf(ln, 'a:solidFill')
   const color = colorFromColorContainer(solid, theme)
   const widthEmu = Number(getAttr(ln, 'w'))
   const dash = childOf(ln, 'a:prstDash')
   return {
     color: color ?? '#000000',
+    ...colorAlpha(solid),
     width: Number.isFinite(widthEmu) ? Math.max(0, Math.round(widthEmu / EMU_PER_PX)) : 1,
     dash: dash === undefined ? 'solid' : (getAttr(dash, 'val') ?? 'solid'),
   }

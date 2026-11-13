@@ -15,6 +15,13 @@ const SYSTEM_HINT = [
   '2) 据此生成最小必要的 ops，调用 ppt_canvas_apply 应用；',
   '3) 只改用户要求的内容，不要顺手重排整页，也不要改动未选中的元素；',
   '4) 应用后在回复里用一句话说明改了哪几个元素、改了什么。',
+  '5) selectionMode=region 或 requiresApproval=true 时，区域框线只用于定位；先读 context 的 region/截图坐标及真实 elements。',
+  '6) 区域修改必须带同一个 requestId 调用 ppt_canvas_apply；pendingApproval=true 仅表示建议已生成，文件尚未修改。',
+  '7) 返回 pendingApproval 后停止写入、等待用户在画布确认。不要声称已经保存，不得省略 requestId 绕过确认。',
+  '8) selectionMode=annotations 是跨页批注批次：逐条阅读 annotationId、slideId、instruction、target 和 selectedIds；截图按 imageIndex 对应。',
+  '9) 批次每条 op 必须指定 annotationId，目标只能来自该条批注的 selectedIds；不能用全批次对象并集扩大某一条的范围。',
+  '10) 批次必须附 annotationResults，为每个 annotationId 恰好提供 changed/unchanged/unsupported 及必要原因；changed 必须有对应操作。',
+  '11) 相互冲突或无法完成的要求会阻止整批生成可保存方案；status=blocked 时说明具体批注和原因，不得改用旧请求、历史工具或其他路径直接写盘。',
 ].join('\n')
 
 const PATCH_SCHEMA_NOTE = [
@@ -27,6 +34,7 @@ const PATCH_SCHEMA_NOTE = [
   'setZ{id,z}、bringToFront{id}、sendToBack{id}、remove{id}、duplicate{id,dx?,dy?}。',
   '颜色用 #RRGGBB；尺寸单位是 px（96 DPI）；字号 fontSize 也是 px。',
   'id 必须来自 ppt_canvas_context 返回的 elements[].id。',
+  '批注批次还需 patch.annotationResults:[{annotationId,status:"changed"|"unchanged"|"unsupported",reason?}]；每条 ops 加 annotationId。',
 ].join('\n')
 
 // —— 参数简写 → 模型 API 认的 JSON Schema ——
@@ -136,7 +144,7 @@ export function registerTools(tools, store, bus, logger) {
     },
     execute(args) {
       const context = store.consumeContext(args.requestId)
-      return { context, guidance: PATCH_SCHEMA_NOTE }
+      return { context, guidance: `${PATCH_SCHEMA_NOTE}\n${context.selectionMode === 'annotations' ? '本次为批注批次：每条 op 的 annotationId 必须匹配对应批注，只能修改该条 selectedIds；整批一次提交、一份候选、等待用户确认。' : (context.requiresApproval ? '本次为区域建议：只能修改 selectedIds，提交后等待用户在画布确认；原文件尚未修改。' : '')}` }
     },
   }))
 
@@ -146,6 +154,7 @@ export function registerTools(tools, store, bus, logger) {
       '把修改方案（patch）应用到当前打开的 PPT 上。校验先于写入：任何一条 op 失败则整份方案不落盘。',
       'dryRun: true 只做校验与试算，返回将要执行的 ops 与告警，不改文件 —— 方案复杂或不确定时先用它。',
       '应用成功后 Host 会写盘、记录一次撤销点，并返回新的 rev；画布会自动刷新到新版本。',
+      '区域请求/需要确认的请求只生成候选并返回 pendingApproval:true；原文件与撤销历史不变，必须等待用户在画布确认。',
       SYSTEM_HINT,
       '',
       PATCH_SCHEMA_NOTE,
@@ -163,6 +172,12 @@ export function registerTools(tools, store, bus, logger) {
         description: '修改方案对象：{ summary, ops: [...] }。',
         properties: {
           summary: { type: 'string', description: '一句话说明改了什么。' },
+          annotationResults: {
+            type: 'array', description: '仅批注批次需要：每条批注恰好一项处理结果；changed 必须有操作，unchanged/unsupported 不得有操作。',
+            items: { type: 'object', additionalProperties: false, properties: {
+              annotationId: { type: 'string' }, status: { type: 'string', enum: ['changed', 'unchanged', 'unsupported'] }, reason: { type: 'string' },
+            } },
+          },
           ops: {
             type: 'array',
             required: true,
@@ -172,6 +187,7 @@ export function registerTools(tools, store, bus, logger) {
               additionalProperties: false,
               properties: {
                 op: { type: 'string', description: 'setText/setTextStyle/setFill/setLine/setGeometry/move/resize/align/setZ/bringToFront/sendToBack/remove/duplicate 之一。' },
+                annotationId: { type: 'string', description: '批注批次必填：该操作所属批注；目标必须来自这条批注的 selectedIds。旧单选/区域请求省略。' },
                 id: { type: 'string', description: '目标元素 id，来自 ppt_canvas_context 返回的 elements[].id。' },
                 ids: { type: 'array', items: { type: 'string' }, description: 'align 批量操作的目标 id 列表。' },
                 mode: { type: 'string', description: 'align 的模式：left/hcenter/right/top/vcenter/bottom/distributeH/distributeV。' },
@@ -233,7 +249,11 @@ export function registerTools(tools, store, bus, logger) {
         source: 'ai',
         requestId: typeof args.requestId === 'string' ? args.requestId : undefined,
       })
-      if (result.dryRun !== true) {
+      if (result.pendingApproval === true) {
+        bus.emit({ type: 'proposal-ready', requestId: result.requestId, summary: result.summary, by: 'ai' })
+      } else if (result.status === 'blocked') {
+        bus.emit({ type: 'proposal-blocked', requestId: result.requestId, issues: result.issues, by: 'ai' })
+      } else if (result.applied === true) {
         bus.emit({ type: 'applied', rev: result.rev, summary: result.summary, changedIds: result.changedIds, by: 'ai' })
       }
       // deck 太大，不塞进模型上下文；画布通过 HTTP 拉新版本。
@@ -265,8 +285,9 @@ export function registerTools(tools, store, bus, logger) {
         const status = store.historyStatus()
         return { file: open.filePath, rev: status.rev, canUndo: status.canUndo, canRedo: status.canRedo, entries: status.entries }
       }
+      if (store.hasPendingRegion()) throw new DeckError('badRequest', '当前区域建议需要先在画布确认或取消，AI 不能直接修改历史。')
       const steps = typeof args.steps === 'number' ? args.steps : 1
-      const deck = args.action === 'undo' ? await store.undo(steps) : await store.redo(steps)
+      const deck = args.action === 'undo' ? await store.undo(steps, { source: 'ai' }) : await store.redo(steps, { source: 'ai' })
       bus.emit({ type: 'applied', rev: deck.rev, summary: args.action, changedIds: [], by: 'ai' })
       return { file: deck.file, rev: deck.rev, action: args.action, slideCount: deck.slides.length }
     },

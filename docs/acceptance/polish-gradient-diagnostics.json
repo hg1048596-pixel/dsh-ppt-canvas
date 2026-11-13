@@ -1,0 +1,234 @@
+{
+  "scope": "Controlled real Chromium + Host + LibreOffice runs on Windows; macOS input is simulated. Theme effects are outside the lightweight DOM preview scope.",
+  "points": "s1:5 at x=95%, y=20%,55%,90%; page background matched RGB(247,248,250) in all controls",
+  "runs": [
+    {
+      "variant": "opaque, inherited theme shadow",
+      "png": [
+        [
+          61,
+          65,
+          153
+        ],
+        [
+          129,
+          54,
+          137
+        ],
+        [
+          195,
+          45,
+          121
+        ]
+      ],
+      "dom": [
+        [
+          59,
+          65,
+          153
+        ],
+        [
+          129,
+          55,
+          136
+        ],
+        [
+          198,
+          45,
+          120
+        ]
+      ],
+      "maxChannelDifference": 3
+    },
+    {
+      "variant": "uniform 50% alpha, inherited theme shadow",
+      "png": [
+        [
+          111,
+          113,
+          158
+        ],
+        [
+          145,
+          108,
+          150
+        ],
+        [
+          178,
+          104,
+          142
+        ]
+      ],
+      "dom": [
+        [
+          153,
+          157,
+          202
+        ],
+        [
+          188,
+          151,
+          193
+        ],
+        [
+          223,
+          147,
+          185
+        ]
+      ],
+      "maxChannelDifference": 45
+    },
+    {
+      "variant": "solid 50% alpha, inherited theme shadow",
+      "png": [
+        [
+          113,
+          137,
+          185
+        ],
+        [
+          113,
+          137,
+          185
+        ],
+        [
+          113,
+          137,
+          185
+        ]
+      ],
+      "dom": [
+        [
+          135,
+          159,
+          206
+        ],
+        [
+          135,
+          159,
+          206
+        ],
+        [
+          135,
+          159,
+          206
+        ]
+      ],
+      "maxChannelDifference": 22
+    },
+    {
+      "variant": "varying 50-80% alpha, inherited theme shadow, before interpolation fix",
+      "png": [
+        [
+          105,
+          107,
+          157
+        ],
+        [
+          139,
+          89,
+          146
+        ],
+        [
+          187,
+          72,
+          131
+        ]
+      ],
+      "dom": [
+        [
+          151,
+          145,
+          194
+        ],
+        [
+          182,
+          118,
+          170
+        ],
+        [
+          214,
+          90,
+          149
+        ]
+      ],
+      "maxChannelDifference": 46
+    },
+    {
+      "variant": "varying alpha, theme effect disabled, before interpolation fix",
+      "png": [
+        [
+          143,
+          146,
+          196
+        ],
+        [
+          168,
+          120,
+          175
+        ],
+        [
+          207,
+          93,
+          151
+        ]
+      ],
+      "dom": [
+        [
+          151,
+          145,
+          194
+        ],
+        [
+          182,
+          118,
+          170
+        ],
+        [
+          214,
+          90,
+          149
+        ]
+      ],
+      "maxChannelDifference": 14
+    },
+    {
+      "variant": "varying alpha, theme effect disabled, after interpolation fix",
+      "png": [
+        [
+          143,
+          146,
+          196
+        ],
+        [
+          168,
+          120,
+          175
+        ],
+        [
+          207,
+          93,
+          151
+        ]
+      ],
+      "dom": [
+        [
+          142,
+          145,
+          196
+        ],
+        [
+          168,
+          120,
+          174
+        ],
+        [
+          208,
+          92,
+          151
+        ]
+      ],
+      "maxChannelDifference": 1
+    }
+  ]
+}

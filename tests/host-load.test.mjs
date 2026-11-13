@@ -9,8 +9,9 @@
 //   4. 模型工具能被调用（工具定义形状必须被 DSH 的 tools.register 接受）。
 
 import { pathToFileURL } from 'node:url'
-import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, readFileSync, copyFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -232,19 +233,29 @@ await step('api: /api/requests 诊断端点列出到达插件的请求', async (
   }
 })
 
-await step('profile: 安装位置可通过 node_modules 解析到本插件', async () => {
-  const profilesRoot = join(homedir(), '.dsh', 'profiles')
-  const installed = ['desktop', 'web']
-    .map(name => join(profilesRoot, name, 'node_modules', 'dsh-ppt-canvas'))
-    .filter(path => existsSync(path))
-  if (installed.length === 0) {
-    console.log('      (未安装到任何 profile，跳过——运行 tools/install-profile.mjs 后此项生效)')
-    return
-  }
-  for (const path of installed) {
-    const mod = await import(pathToFileURL(join(path, 'plugin', 'host.js')).href)
-    assertEqual(typeof mod.apply, 'function', `${path} resolves to a loadable plugin`)
-  }
+await step('profile: 隔离安装包可通过 node_modules 解析并加载，不依赖本机 profile', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'dsh-ppt-installed-'))
+  try {
+    const installed = join(profile, 'node_modules', 'dsh-ppt-canvas')
+    mkdirSync(installed, { recursive: true })
+    const copyTree = (source, destination) => {
+      mkdirSync(destination, { recursive: true })
+      for (const entry of readdirSync(source, { withFileTypes: true })) {
+        if (entry.isDirectory()) copyTree(join(source, entry.name), join(destination, entry.name))
+        else if (entry.isFile()) copyFileSync(join(source, entry.name), join(destination, entry.name))
+        else throw new Error(`unexpected package entry ${entry.name}`)
+      }
+    }
+    copyTree(PLUGIN, join(installed, 'plugin'))
+    copyFileSync(join(ROOT, 'package.json'), join(installed, 'package.json'))
+    writeFileSync(join(profile, 'package.json'), '{"private":true}')
+    const requireFromProfile = createRequire(join(profile, 'package.json'))
+    const entry = requireFromProfile.resolve('dsh-ppt-canvas')
+    assertEqual(entry, join(installed, 'plugin', 'host.js'))
+    const mod = await import(pathToFileURL(entry).href)
+    assertEqual(typeof mod.apply, 'function', 'the distributed host is self-contained')
+    assertEqual(mod.name, 'dsh-ppt-canvas')
+  } finally { rmSync(profile, { recursive: true, force: true }) }
 })
 
 console.log('')

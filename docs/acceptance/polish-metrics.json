@@ -1,0 +1,284 @@
+{
+  "generatedAt": "2026-11-13T21:23:09.452Z",
+  "passed": 16,
+  "failed": 0,
+  "measurements": [
+    {
+      "kind": "micro-wheel",
+      "platform": "MacIntel",
+      "sameFrame": {
+        "zoom": 0.8305695976654601,
+        "drift": 0.2749030437253069
+      },
+      "separateFrames": {
+        "zoom": 0.8305695976654622,
+        "drift": 0.39024996200085466
+      },
+      "aggregate": {
+        "zoom": 0.8305695976654601,
+        "drift": 0.44700301510784385
+      },
+      "expected": 0.8305695976654601,
+      "dpr": 2
+    },
+    {
+      "kind": "micro-wheel",
+      "platform": "Win32",
+      "sameFrame": {
+        "zoom": 0.8305695976654601,
+        "drift": 0.2749030437253069
+      },
+      "separateFrames": {
+        "zoom": 0.8305695976654622,
+        "drift": 0.39024996200085466
+      },
+      "aggregate": {
+        "zoom": 0.8305695976654601,
+        "drift": 0.44700301510784385
+      },
+      "expected": 0.8305695976654601,
+      "dpr": 1
+    },
+    {
+      "kind": "editor-layout",
+      "colorScheme": "light",
+      "editor": {
+        "left": 683.96875,
+        "top": 401.875,
+        "right": 937.96875,
+        "bottom": 508.625,
+        "width": 254,
+        "height": 106.75
+      },
+      "workspace": {
+        "left": 0,
+        "top": 0,
+        "right": 1440,
+        "bottom": 900,
+        "width": 1440,
+        "height": 900
+      },
+      "focus": true,
+      "count": 1,
+      "font": 14,
+      "dpr": 1,
+      "foreground": "rgb(36, 40, 50)",
+      "background": "rgb(255, 255, 255)",
+      "contrast": 14.741102163165829
+    },
+    {
+      "kind": "editor-layout",
+      "colorScheme": "light",
+      "editor": {
+        "left": 683.96875,
+        "top": 401.875,
+        "right": 937.96875,
+        "bottom": 508.625,
+        "width": 254,
+        "height": 106.75
+      },
+      "workspace": {
+        "left": 0,
+        "top": 0,
+        "right": 1440,
+        "bottom": 900,
+        "width": 1440,
+        "height": 900
+      },
+      "focus": true,
+      "count": 1,
+      "font": 14,
+      "dpr": 2,
+      "foreground": "rgb(36, 40, 50)",
+      "background": "rgb(255, 255, 255)",
+      "contrast": 14.741102163165829
+    },
+    {
+      "kind": "editor-layout",
+      "colorScheme": "dark",
+      "editor": {
+        "left": 683.96875,
+        "top": 401.875,
+        "right": 937.96875,
+        "bottom": 508.625,
+        "width": 254,
+        "height": 106.75
+      },
+      "workspace": {
+        "left": 0,
+        "top": 0,
+        "right": 1440,
+        "bottom": 900,
+        "width": 1440,
+        "height": 900
+      },
+      "focus": true,
+      "count": 1,
+      "font": 14,
+      "dpr": 1,
+      "foreground": "rgb(236, 238, 243)",
+      "background": "rgb(41, 45, 52)",
+      "contrast": 11.907786428411896
+    },
+    {
+      "kind": "editor-layout",
+      "colorScheme": "dark",
+      "editor": {
+        "left": 683.96875,
+        "top": 401.875,
+        "right": 937.96875,
+        "bottom": 508.625,
+        "width": 254,
+        "height": 106.75
+      },
+      "workspace": {
+        "left": 0,
+        "top": 0,
+        "right": 1440,
+        "bottom": 900,
+        "width": 1440,
+        "height": 900
+      },
+      "focus": true,
+      "count": 1,
+      "font": 14,
+      "dpr": 2,
+      "foreground": "rgb(236, 238, 243)",
+      "background": "rgb(41, 45, 52)",
+      "contrast": 11.907786428411896
+    },
+    {
+      "kind": "text",
+      "id": "s1:4",
+      "delta": {
+        "x": 0.000012207031247157829,
+        "y": 0.000012207031232946974,
+        "w": 0,
+        "h": -0.00006103515625
+      }
+    },
+    {
+      "kind": "shape",
+      "id": "s1:5",
+      "delta": {
+        "x": 0,
+        "y": 0.000012207031232946974,
+        "w": -0.000024414062522737368,
+        "h": -0.00006103515625
+      }
+    },
+    {
+      "kind": "line",
+      "id": "s1:8",
+      "delta": {
+        "x": 0.000012207031247157829,
+        "y": -0.000012207031261368684,
+        "w": 0.000048828125045474735,
+        "h": -0.9
+      }
+    },
+    {
+      "kind": "table",
+      "id": "s2:3",
+      "delta": {
+        "x": -0.000012207031247157829,
+        "y": -0.000024414062494315658,
+        "w": -0.00003662109372726263,
+        "h": 0
+      }
+    },
+    {
+      "kind": "image",
+      "id": "s2:6",
+      "delta": {
+        "x": -0.000012207031247157829,
+        "y": -0.000012207031261368684,
+        "w": -0.00003662109378410605,
+        "h": 0
+      }
+    },
+    {
+      "kind": "shape",
+      "id": "s3:4",
+      "delta": {
+        "x": -0.000024414062522737368,
+        "y": -0.000012207031261368684,
+        "w": 0.000012207031232946974,
+        "h": 0.000012207031232946974
+      }
+    },
+    {
+      "kind": "gradient-alpha",
+      "variant": "varying",
+      "isolateAlpha": true,
+      "background": "linear-gradient(rgba(23, 70, 162, 0.5) 0%, rgba(35, 68, 159, 0.518) 6.25%, rgba(47, 67, 156, 0.537) 12.5%, rgba(59, 65, 153, 0.557) 18.75%, rgba(71, 63, 151, 0.576) 25%, rgba(83, 62, 148, 0.592) 31.25%, rgba(95, 60, 145, 0.61) 37.5%, rgba(107, 58, 142, 0.63) 43.75%, rgba(119, 57, 139, 0.65) 50%, rgba(131, 55, 136, 0.67) 56.25%, rgba(143, 53, 133, 0.686) 62.5%, rgba(155, 51, 130, 0.706) 68.75%, rgba(167, 50, 128, 0.725) 75%, rgba(179, 48, 125, 0.745) 81.25%, rgba(191, 46, 122, 0.76) 87.5%, rgba(203, 45, 119, 0.78) 93.75%, rgba(215, 43, 116, 0.8) 100%)",
+      "borderWidth": "0px",
+      "outlineColor": "rgb(22, 163, 74)",
+      "outlineWidth": "4px",
+      "outlineOpacity": "0.75",
+      "pngColors": [
+        [
+          143,
+          146,
+          196
+        ],
+        [
+          168,
+          120,
+          175
+        ],
+        [
+          207,
+          93,
+          151
+        ],
+        [
+          247,
+          248,
+          250
+        ]
+      ],
+      "domColors": [
+        [
+          142,
+          145,
+          196
+        ],
+        [
+          168,
+          120,
+          174
+        ],
+        [
+          208,
+          92,
+          151
+        ],
+        [
+          247,
+          248,
+          250
+        ]
+      ],
+      "channelDrift": 1
+    },
+    {
+      "kind": "100x50-pan-zoom",
+      "pages": 100,
+      "objects": 5000,
+      "panInputToDomP95": 6.399999998509884,
+      "zoomInputToDomP95": 9.199999999254942,
+      "panInputToVisibleFrameP95": 12.5,
+      "zoomInputToVisibleFrameP95": 15.700000002980232,
+      "frameIntervalP95": 15.299999997019768,
+      "zoomDriftCssPx": 0.3829379929876521,
+      "panSamples": 60,
+      "zoomSamples": 60,
+      "dpr": 1,
+      "fixtureBytes": 208353,
+      "fixtureSha256": "c8e0c39080e4792d66bb34c366f6ae317dc6ceca3a466b5b46f7b7b8e3e06a04",
+      "backgroundRendererRequested": true
+    }
+  ],
+  "failures": []
+}

@@ -1,8 +1,18 @@
 {
   "name": "dsh-ppt-canvas",
-  "version": "1.0.0",
-  "description": "PowerPoint canvas for the DeepSeek Harness window: select shapes or a whole slide, describe the change in natural language, and the AI applies it to the .pptx as byte-preserving OOXML patches, with undo and redo.",
+  "version": "1.1.0",
+  "description": "PowerPoint workbench for DeepSeek Harness: drag in a PPTX, annotate objects or regions across slides, review AI changes on the canvas, and confirm one batch with undo and redo.",
   "type": "module",
+  "scripts": {
+    "preview": "node tools/preview-workbench.mjs",
+    "screenshots": "node tools/capture-release-screenshots.mjs",
+    "build": "node tools/sync-plugin.mjs",
+    "check:sync": "node tools/sync-plugin.mjs --check",
+    "test": "node tools/test-all.mjs",
+    "test:browser": "node tools/test-all.mjs --browser",
+    "test:simulation": "node tools/test-all.mjs --simulation",
+    "prepack": "node tools/sync-plugin.mjs --check"
+  },
   "main": "./plugin/host.js",
   "repository": {
     "type": "git",
@@ -19,8 +29,16 @@
   },
   "files": [
     "plugin/",
+    "assets/workbench-light.png",
+    "assets/workbench-dark.png",
+    "assets/annotation-review.png",
+    "assets/workbench-compact.png",
+    "assets/icon.svg",
+    "screenshots.json",
     "cordis.patch.yml",
     "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "license": "MIT",
@@ -43,5 +61,11 @@
     "client": {
       "platform": "web"
     }
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0",
+    "playwright-core": "1.65.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
   }
 }

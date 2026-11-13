@@ -1,0 +1,129 @@
+{
+  "sync": "passed",
+  "date": "2026-11-14",
+  "command": "node tools/test-all.mjs",
+  "skipped": 0,
+  "failed": 0,
+  "suiteCount": 18,
+  "macAndDsh": "simulation by user agreement",
+  "suites": [
+    {
+      "passed": 40,
+      "total": 40,
+      "name": "engine",
+      "failed": 0
+    },
+    {
+      "passed": 9,
+      "total": 9,
+      "name": "concurrency",
+      "failed": 0
+    },
+    {
+      "passed": 33,
+      "total": 33,
+      "name": "api",
+      "failed": 0
+    },
+    {
+      "passed": 26,
+      "total": 26,
+      "name": "client",
+      "failed": 0
+    },
+    {
+      "passed": 4,
+      "total": 4,
+      "name": "css",
+      "failed": 0
+    },
+    {
+      "passed": 6,
+      "total": 6,
+      "name": "no-window",
+      "failed": 0
+    },
+    {
+      "passed": 10,
+      "total": 10,
+      "name": "host-load",
+      "failed": 0
+    },
+    {
+      "passed": 9,
+      "total": 9,
+      "name": "render",
+      "failed": 0
+    },
+    {
+      "passed": 21,
+      "total": 21,
+      "name": "region-host",
+      "failed": 0
+    },
+    {
+      "passed": 19,
+      "total": 19,
+      "name": "annotations-host",
+      "failed": 0
+    },
+    {
+      "passed": 9,
+      "total": 9,
+      "name": "annotations-client",
+      "failed": 0
+    },
+    {
+      "passed": 13,
+      "total": 13,
+      "name": "prompt-images",
+      "failed": 0
+    },
+    {
+      "passed": 15,
+      "total": 15,
+      "name": "region-browser",
+      "failed": 0
+    },
+    {
+      "passed": 15,
+      "total": 15,
+      "name": "native-canvas",
+      "failed": 0
+    },
+    {
+      "passed": 19,
+      "total": 19,
+      "name": "workbench-browser",
+      "failed": 0
+    },
+    {
+      "passed": 18,
+      "total": 18,
+      "name": "mac-platform",
+      "failed": 0
+    },
+    {
+      "passed": 6,
+      "total": 6,
+      "name": "mac-interaction",
+      "failed": 0
+    },
+    {
+      "passed": 9,
+      "total": 9,
+      "name": "dsh-simulation",
+      "failed": 0
+    }
+  ],
+  "supplementary": {
+    "total": 19,
+    "metrics": "workbench-metrics.json",
+    "backgroundRenderer": "actual LibreOffice",
+    "name": "workbench-browser",
+    "fixture": "tests/fixtures/benchmark-100x50.pptx",
+    "passed": 19
+  },
+  "clientBundleSha256": "ef57d8dff888920926926d15d8bf9952b6ab9fe9bbd5849332d05909729d26fd",
+  "total": 281
+}

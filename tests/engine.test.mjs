@@ -147,6 +147,27 @@ check('read: 页面尺寸与形状结构', () => {
   assertEqual(line.type, 9)
 })
 
+check('read: solid, gradient and line alpha retain their parsed opacity', () => {
+  const entries = readZip(readFileSync(FIXTURE))
+  const part = 'ppt/slides/slide1.xml'
+  const root = parseXml(Buffer.from(entries.get(part)).toString('utf8'))
+  const shapes = findAll(root, 'p:sp')
+  const properties = findFirst(shapes[0], 'p:spPr')
+  removeChildren(properties, 'a:solidFill'); removeChildren(properties, 'a:gradFill'); removeChildren(properties, 'a:noFill')
+  appendChild(properties, parseXml('<a:solidFill><a:srgbClr val="2255AA"><a:alpha val="35000"/></a:srgbClr></a:solidFill>'))
+  removeChildren(properties, 'a:ln')
+  appendChild(properties, parseXml('<a:ln w="19050"><a:solidFill><a:srgbClr val="112233"><a:alpha val="60000"/></a:srgbClr></a:solidFill></a:ln>'))
+  const second = findFirst(shapes[1], 'p:spPr')
+  removeChildren(second, 'a:solidFill'); removeChildren(second, 'a:gradFill'); removeChildren(second, 'a:noFill')
+  appendChild(second, parseXml('<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="000000"><a:alpha val="0"/></a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"><a:alpha val="80000"/></a:srgbClr></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>'))
+  entries.set(part, Buffer.from(serializeXml(root)))
+  const deck = readDeck(writeZip([...entries].map(([name, data]) => ({ name, data }))), FIXTURE, 0)
+  assertEqual(deck.slides[0].shapes[0].style.fill.alpha, .35)
+  assertEqual(deck.slides[0].shapes[0].style.line.alpha, .6)
+  assertEqual(deck.slides[0].shapes[1].style.fill.gradient.stops[0].alpha, 0)
+  assertEqual(deck.slides[0].shapes[1].style.fill.gradient.stops[1].alpha, .8)
+})
+
 check('read: z 顺序与 XML 顺序一致（第一个子元素在最底）', () => {
   const deck = readDeck(readFileSync(FIXTURE), FIXTURE, 0)
   const slide1 = deck.slides[0]

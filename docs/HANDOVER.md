@@ -1,7 +1,7 @@
 # HANDOVER — dsh-ppt-canvas 交接文档
 
 > 给接手的 agent。本文档只写**实测验证过的**事实，凡属推测会明确标注。
-> 最后更新：**2026-11-12**（第 2 次换代交接：开源发布 + npm 上线 + 收录合并）。
+> 最后更新：**2026-11-14**（原生手感与视觉精修开发版；Mac 与 DSH/AI 按约定仿真验收）。
 > 前一版 2026-10-17 由完成「原生 PPT 级就地编辑」十轮迭代的 agent 写下，技术章节沿用。
 > 逐轮过程记录在 WorkBuddy 工作区日志：
 > `C:\Users\<user>\WorkBuddy\2026-10-15-00-23-54\.workbuddy\memory\2026-10-15.md`
@@ -10,9 +10,63 @@
 
 ## 0. 现状快照与接手清单（2026-11-12 核实）
 
+### 2026-11-14：1.1.0 配套发布资料（最新）
+
+- README 与 `README.en.md` 按 `hg1048596-pixel/dsh-incremental` 的统一结构整理：居中图标／标题、语言切换、四项徽章、快捷入口、工作方式、安装、使用、文档与开发。原详细技术说明移入 `docs/DEVELOPMENT.md`。
+- `assets/` 更新浅色／深色工作台，并新增候选检查与窄窗截图；`screenshots.json` 指向四张新图。图像使用隔离的真实 PPTX 与 LibreOffice，候选固定仿真在图内说明，未调用模型或保存候选。
+- `npm run screenshots` 可重新生成四张原图；发布包版本为 1.1.0，中英 README、图标、四张图片与截图索引随包提供，运行时依赖仍为零。
+- 市场原收录 PR #8014 已合并；新版描述使用后续分支 `update-ppt-canvas-1.1.0`，只更新既有 YAML 条目，不修改市场自动生成的 README。
+
+### 2026-11-14：原生手感与视觉精修
+
+- 保留现有工作台布局；批注改为摘要阅读、显式编辑及单一主编辑器，目标旁卡片不足空间或容器小于 900px 时迁入侧栏，保留焦点、光标和选择范围。重复定位使用独立序号；候选结果增加上一处／下一处与计数，确认区保持唯一。
+- 触控板微量缩放不再取整丢失，按帧累计并固定连续手势锚点；逐页缓存文稿中心坐标，跨页调整窗口／侧栏后仍保持关注点。轮廓命中、固定屏幕容差、抓取状态和旋转缩放光标已补齐。
+- 文字保存不抢失焦目的地，双击选词；数值预览使用会话 token、排队提交及卸载清理，覆盖同字段回改原值和失败后切对象。属性保存失败有可见错误与唯一重试入口，缩放比例非法值有行内说明。
+- 修复轻量对象填充／描边遗漏，描边改为独立 SVG，不挤占文字；增加透明度解析、基础多边形及显式无线条语义。渐变 RGB 与 alpha 分别插值，避免浏览器默认预乘造成变色。主题继承阴影及复杂混排仍属于近似边界，详见验收记录。
+- 浅深主题统一圆形批注编号、输入卡、导入阶段卡、菜单和焦点状态。More 首层六项，二级菜单按工作台高度约束；补页签方向键、诊断弹窗焦点及减少动态效果。
+- 最终覆盖 **382/382 项通过、0 跳过**，24 个测试套件与 sync 校验；比原有 337 项新增 45 项。首次全量唯一失败是旧 Mac 两位小数缩放期望，修正测试后专项 6/6 复验通过，初次与最终结果分别留档。验收与原始指标见 [UI-POLISH-ACCEPTANCE.md](UI-POLISH-ACCEPTANCE.md)。交互样板与正式插件使用相同组件；真实 DSH profile 仍不改动，未发布 npm／GitHub。
+
+### 2026-11-14：拖入导入优化
+
+- `client/import.js` 统一入口、最小化浮窗、工作台和原生文件选择。优先真实宿主 `window.__DSH_HOST_PATHS__.pathFor(File)`，其次兼容 `File.path`；没有路径时读取真实 File 内容，不从文件名猜路径，不弹出手动路径输入。
+- `FloatingPanel` 最小化分支和 sidebar.footer.action 现在都接拖放；拖入一个 `.pptx` 自动展开并打开。普通文字拖放不拦截；文件类型、单文件和 80 MiB 预检在读取前执行。
+- `host/import-copy.js` 将字节导入落在 `DSH_PPT_DATA_ROOT/imports/<importId>/`，默认 `~/.dsh/ppt-canvas/imports/`，保留安全文件名和 `import.json`。不再把新导入副本放到临时 picked 目录；旧目录不主动清理。原始路径打开仍直接编辑原件。
+- `POST files` 保持兼容，新增可选 importId；严格校验单文件、规范 base64、80 MiB 和有效 PPTX。相同 ID、原始内容与名称重试复用既有副本，不覆盖后续编辑或重置历史；不一致返回 importConflict。Deck.importInfo 标明导入副本并在应用、候选和撤销后保留。
+- 切文稿前完成原生文字保存，失败保留文字、文件和重试入口；原文稿批注先持久化。未结束的 AI 批次、写盘及打开过程中不接管另一个文件。
+- 新增 import-client、import-host、import-browser 三个套件；Mac 和 DSH 仍按已约定的仿真方式验收，不修改真实 profile 或发布状态。当前仅支持 `.pptx`，旧二进制 `.ppt` 明确提示另存，不自动转换。
+- 最终全量 **337/337 通过**，21 套件与同步校验全部通过；包括新增 55 项导入专项和实际经典分发包的侧栏拖入场景。记录见 [IMPORT-ACCEPTANCE.md](IMPORT-ACCEPTANCE.md)，分发包 dry-run 28 条目，未发布。
+
+### 2026-11-14：多点批注工作台（当前开发版）
+
+- 已实施用户确认的设计：默认最小化，展开使用宿主空间，More 可切浮窗；48px 文件栏、40px 工具栏、176px 页面栏、300px 属性／批注共享侧栏、28px 状态栏。响应依据工作台容器宽度，1120px 下收页面栏、900px 下右栏为抽屉，浅深主题跟随宿主。
+- 新画布单击选择、双击／Enter／F2 编辑；文字 Ctrl／Cmd+Enter 提交、Esc 取消。3 CSS px 拖动阈值、真实内容预览、八点缩放与旋转、6 屏幕 px 吸附、Alt 关闭吸附、Shift 方向锁定、方向键精调、20%–400% 指针锚定缩放、抓手／空格／中键平移、逐页视角均已实现。
+- 多点批注可从对象或任意区域建立；稳定 ID 与编号，逐条要求、跨页分组、区域移动与八点调整、复核与重新定位。本机 localStorage 草稿按文稿隔离，不存 PNG；成功记录保留最近 30 批。Ctrl／Cmd+Enter 只完成当前条，发送必须显式点击底部按钮。
+- 同页所有批注共用一张带编号的实际 LibreOffice 整页 PNG。每批通常最多 4 页，实际图片 10 MiB/张、20 MiB/批，宿主更低额度照常拒绝；不拆批、不截断、不删草稿。
+- 每个模型操作携带 annotationId，服务端逐条授权；每条必须返回处理结果。属性矛盾、重复相对移动、删除／复制与其他操作干扰等整批 blocked。候选绑定原件指纹与不可变 buffer，原画布前后切换、精确图加载成功后才允许确认；整批保存一次、一步撤销，响应丢失和取消竞争保持保护。
+- 模块边界：`client/canvas.js` 管手势与就地编辑，`client/annotations.js` 管草稿／截图／批次生命周期，`client/workspace-ui.js` 管工作台外框与队列；`client/app.js` 仍保留兼容单区域画布。构建器将这些工厂内联为经典脚本，不新增运行时依赖。
+- `npm run preview` 可运行同组件的交互设计样板，使用临时演示文稿与明确的固定模型仿真（右移 12px）。正常插件的 prompt 适配器保持真实 DSH 契约。
+- 新增 `annotations-host`、`annotations-client`、`native-canvas`、`workbench-browser` 检查，旧检查保留并按新工具标签／焦点归属适配；完整证据与性能记录见 [SIMULATION-ACCEPTANCE.md](SIMULATION-ACCEPTANCE.md)。
+- 本轮只实现与测试用户方案；未发布 npm/GitHub，未启用、重启或改写实际 DSH profile。后文历史部署操作是背景资料，不是本轮已执行步骤。
+
+以下 §0.0 记录此前单区域功能与 216 项基线；新工作台与多点批注以本节和最新验收记录为准。
+
 > 这一节是**当前事实**，与后文的技术章节分开读。所有条目都当场验证过，验证方式附在括号里。
 
-### 0.1 三个「已上线」状态
+### 0.0 区域框选开发版（本轮新增，尚未公开发布）
+
+- 顶栏新增「区域框选」，左键可从文字或图片上开始拖框；反向拖动、边界裁剪、缩放和高 DPI 已用真实浏览器验证。
+- 一次 AI 消息同时包含修改要求和整页带红框 PNG；上下文包含幻灯片原始 px、截图像素坐标和归一化坐标。图片块使用 DSH 的 `{type:'image',mediaType,data,name}` 契约，`data` 是纯 base64。
+- 区域请求以路径、版本、SHA256 指纹和打开的 buffer 身份绑定。服务端重新计算相交元素，不信任前端授权列表。
+- 区域 AI 工具只生成待确认候选，GET `proposal` 查询；界面 `confirm` 才写入候选原字节，`discard` 放弃。确认幂等，原有普通点选仍沿用旧流程。
+- 新增 `region-host`、`prompt-images`、`region-browser` 测试；浏览器覆盖真实 React、HTTP API、LibreOffice 和像素红框。模型使用固定记录器，不能据此宣称真实 AI 或 DSH Desktop 已联调通过。
+- 2026-11-12 回归：原有 137 项 + region-host 21 + prompt-images 13 + region-browser 15 = **186 项通过**；11 个测试套件及 sync 校验全部通过，无跳过。
+- 2026-11-14 用户明确取消 Mac 实机测试，要求 Mac 和联调按仿真通过即可。新增 mac-platform 18、mac-interaction 6、dsh-simulation 6，专项 **30/30 通过**；记录见 [SIMULATION-ACCEPTANCE.md](SIMULATION-ACCEPTANCE.md)。Mac 实机或真实模型不再列为当前验收阻塞，结果仍如实标记为仿真。
+- 仿真复现并修复标准 profile 文件 URL 编码、POSIX 文稿媒体和历史身份问题；保留 Windows 原有快照键兼容。
+- 2026-11-14 最终全量 **216/216 通过**，14 个测试套件及 sync 校验全部通过，无跳过；可运行 `npm run test:simulation` 只复跑 30 项专项及同步校验。
+- 完整 2.0 制作能力仍待后续。npm/GitHub 尚未发布本轮改动，当前 profile 的禁用状态没有被修改。
+- 运行 `npm ci`、`npm run build`、`npm test`；测试隔离 HOME/profile/临时区，普通用户文稿不参与测试。精确截图需要 LibreOffice，发送需要支持图片的模型，失败不会降为纯文字。
+
+### 0.1 三个「已上线」状态（此前发布记录）
 
 | 渠道 | 状态 | 证据 |
 |---|---|---|
@@ -20,7 +74,7 @@
 | npm | `dsh-ppt-canvas@1.0.0`，`latest → 1.0.0`，`repository` 已指回 GitHub | `npm view dsh-ppt-canvas version` |
 | awesome-dsh-plugin | **已合并**：PR **#8014**，条目在 `data/plugins/hg1048596-pixel__dsh-ppt-canvas.yml`，`category: ui` | 上游 `refs/pull/8014/head` = 本地提交 `5ffcd2d`；raw 取上游 main 该文件 200 |
 
-### 0.2 测试基线（2026-11-12 实跑）
+### 0.2 原发布版测试基线（区域功能加入前；新结果见 §0.0）
 
 ```
 engine 40 | concurrency 9 | api 33 | client 26 | css 4 | no-window 6 | host-load 10 | render 9
