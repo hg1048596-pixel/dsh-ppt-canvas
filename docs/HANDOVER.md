@@ -10,12 +10,14 @@
 
 ## 0. 现状快照与接手清单（2026-11-12 核实）
 
-### 2026-11-14：1.1.0 配套发布资料（最新）
+### 2026-11-14：1.1.0 公开发布（最新）
 
 - README 与 `README.en.md` 按 `hg1048596-pixel/dsh-incremental` 的统一结构整理：居中图标／标题、语言切换、四项徽章、快捷入口、工作方式、安装、使用、文档与开发。原详细技术说明移入 `docs/DEVELOPMENT.md`。
 - `assets/` 更新浅色／深色工作台，并新增候选检查与窄窗截图；`screenshots.json` 指向四张新图。图像使用隔离的真实 PPTX 与 LibreOffice，候选固定仿真在图内说明，未调用模型或保存候选。
 - `npm run screenshots` 可重新生成四张原图；发布包版本为 1.1.0，中英 README、图标、四张图片与截图索引随包提供，运行时依赖仍为零。
-- 市场原收录 PR #8014 已合并；新版描述使用后续分支 `update-ppt-canvas-1.1.0`，只更新既有 YAML 条目，不修改市场自动生成的 README。
+- npm `dsh-ppt-canvas@1.1.0` 已公开，`latest` 为 1.1.0；注册表重新下载的 664,814 字节包与验证包 SHA512 完全一致，34 项载荷完整。源码、截图和双语说明已推送 GitHub，功能发布提交为 `a08f81697fc2db6c30e5f833f006a23eb77eee55`；干净检出 `sync --check` 通过。
+- 市场原收录 PR #8014 已合并；新版已提交后续 [PR #15077](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/15077)，当前待合并。只更新既有 YAML 条目，不修改市场自动生成的 README。
+- 本轮发布包验证与回执见 [release-1.1.0-package-verification.json](acceptance/release-1.1.0-package-verification.json)。实际 DSH profile 未改动。
 
 ### 2026-11-14：原生手感与视觉精修
 

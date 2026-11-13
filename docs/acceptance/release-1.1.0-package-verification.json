@@ -1,8 +1,8 @@
 {
   "generatedAt": "2026-11-13T21:59:19.868Z",
   "version": "1.1.0",
-  "published": false,
-  "pushed": false,
+  "published": true,
+  "pushed": true,
   "tests": [
     {
       "name": "version and source lock are coherent",
@@ -398,5 +398,18 @@
     "The earlier 382-check regression remains prior-run evidence; only related package smoke checks were rerun here.",
     "Mac, DSH and AI coverage comes from the previously documented simulations."
   ],
-  "passed": true
+  "passed": true,
+  "publication": {
+    "verifiedAt": "2026-11-13T22:17:06.1545887Z",
+    "npmVersion": "1.1.0",
+    "npmLatest": "1.1.0",
+    "npmUrl": "https://www.npmjs.com/package/dsh-ppt-canvas/v/1.1.0",
+    "registryDownloadVerified": true,
+    "sha512": "0a45da8d0a95dd67ccef404be1f2a793031539fe1e225d39b42b1ea676bbcb49e80e2f03af65f4a3ff29fca201d8ac4f65f6312783da8fd4d6b2509cb2086535",
+    "sourceCommit": "a08f81697fc2db6c30e5f833f006a23eb77eee55",
+    "cleanCheckoutSyncVerified": true,
+    "pullRequest": "https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/15077",
+    "pullRequestState": "open",
+    "pullRequestChangedFiles": 1
+  }
 }
