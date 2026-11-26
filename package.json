@@ -1,6 +1,6 @@
 {
   "name": "dsh-ppt-canvas",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "PowerPoint workbench for DeepSeek Harness: drag in a PPTX, annotate objects or regions across slides, review AI changes on the canvas, and confirm one batch with undo and redo.",
   "type": "module",
   "scripts": {

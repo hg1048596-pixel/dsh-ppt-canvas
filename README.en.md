@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/package.json"><img src="https://img.shields.io/badge/version-1.1.0-2563eb?style=flat-square" alt="Version 1.1.0"></a>
+  <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/package.json"><img src="https://img.shields.io/badge/version-1.1.1-2563eb?style=flat-square" alt="Version 1.1.1"></a>
   <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/docs/SIMULATION-ACCEPTANCE.md"><img src="https://img.shields.io/badge/DSH-Desktop%2FWeb%20simulation-0f766e?style=flat-square" alt="DSH Desktop / Web: simulated validation"></a>
   <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/package.json"><img src="https://img.shields.io/badge/Node-22%2B-337a48?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" alt="Node 22+"></a>
   <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="MIT license"></a>
@@ -28,7 +28,7 @@
 
 ---
 
-**v1.1.0**, for DSH desktop/web profiles. Windows validation uses local Chromium, the real document engine and LibreOffice. Mac input/paths and DSH/AI sessions use simulation; native Mac and live DSH platform compatibility remain unverified.
+**v1.1.1**, for DSH desktop/web profiles. Windows validation uses local Chromium, the real document engine and LibreOffice. Mac input/paths and DSH/AI sessions use simulation; native Mac and live DSH platform compatibility remain unverified.
 
 - **Direct editing**: select, move, resize and rotate objects; edit text, align selections and undo with byte snapshots.
 - **Annotations across pages**: mark objects or regions and send separate instructions with real page images, numbers and coordinates.
@@ -63,7 +63,7 @@ Screenshots use the same components and real document engine in a local preview.
 Search the plugin market for the npm package **`dsh-ppt-canvas`**, or install/update through the official CLI:
 
 ```powershell
-dsh plugin --profile desktop add dsh-ppt-canvas@1.1.0
+dsh plugin --profile desktop add dsh-ppt-canvas@1.1.1
 ```
 
 Use `web` instead of `desktop` for DSH Web, then restart that DSH profile. Prepare **Node.js 22+** and **LibreOffice**. Exact previews and images sent to AI require LibreOffice; the selected model must accept image input. The plugin has no additional npm runtime dependencies.
@@ -111,7 +111,7 @@ npm test
 npm run preview
 ```
 
-Requires local Chromium and LibreOffice. The preview edits a disposable deck with fixed AI simulation; the plugin uses DSH sessions. Final coverage: **382/382 passing, zero skips**. An outdated Mac zoom expectation failed the first full run and passed a corrected rerun. See the [acceptance record][polish] for the separate results and performance limits.
+Requires local Chromium and LibreOffice. The preview edits a disposable deck with fixed AI simulation; the plugin uses DSH sessions. All **387 checks passed with zero skips** for 1.1.1, including narrow-window exit, failed-save recovery, PPTX downloads and annotation recovery.
 
 [Report an issue](https://github.com/hg1048596-pixel/dsh-ppt-canvas/issues) · [MIT License](https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/LICENSE)
 

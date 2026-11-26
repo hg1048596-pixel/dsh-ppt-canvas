@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/package.json"><img src="https://img.shields.io/badge/version-1.1.0-2563eb?style=flat-square" alt="Version 1.1.0"></a>
+  <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/package.json"><img src="https://img.shields.io/badge/version-1.1.1-2563eb?style=flat-square" alt="Version 1.1.1"></a>
   <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/docs/SIMULATION-ACCEPTANCE.md"><img src="https://img.shields.io/badge/DSH-Desktop%2FWeb%20simulation-0f766e?style=flat-square" alt="DSH Desktop / Web：仿真验收"></a>
   <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/package.json"><img src="https://img.shields.io/badge/Node-22%2B-337a48?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" alt="Node 22+"></a>
   <a href="https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="MIT license"></a>
@@ -28,7 +28,7 @@
 
 ---
 
-当前版本 **v1.1.0**，面向 DSH desktop／web profile。Windows 使用本机 Chromium、真实文档引擎与 LibreOffice 验证；Mac 交互、路径及 DSH／AI 会话链路按仿真验收，尚未据此声明 Mac 实机或真实 DSH 全平台验证。
+当前版本 **v1.1.1**，面向 DSH desktop／web profile。Windows 使用本机 Chromium、真实文档引擎与 LibreOffice 验证；Mac 交互、路径及 DSH／AI 会话链路按仿真验收，尚未据此声明 Mac 实机或真实 DSH 全平台验证。
 
 - **直接编辑**：选择、移动、缩放和旋转对象，双击修改文字，支持多选、对齐及字节级撤销。
 - **跨页批注**：点选对象或拖出区域，每处单独填写要求；整批发送真实页面截图、编号与坐标。
@@ -63,7 +63,7 @@
 在插件市场搜索 npm 包名 **`dsh-ppt-canvas`**，安装到实际使用的 profile；也可用官方 CLI 安装或升级：
 
 ```powershell
-dsh plugin --profile desktop add dsh-ppt-canvas@1.1.0
+dsh plugin --profile desktop add dsh-ppt-canvas@1.1.1
 ```
 
 使用网页版时将 `desktop` 换成 `web`，完成后重启对应 DSH。准备 **Node.js 22+** 与 **LibreOffice**；精确页面预览和发给 AI 的截图需要 LibreOffice，AI 会话需选用支持图片输入的模型。插件运行时不额外安装 npm 依赖。
@@ -109,7 +109,7 @@ npm test
 npm run preview
 ```
 
-需要本机 Chromium 和 LibreOffice。样板编辑临时演示文稿，AI 使用固定仿真响应；正常插件连接 DSH 会话。最终覆盖 **382/382 项通过、0 跳过**；首次全量中的旧 Mac 缩放期望修正后专项复验通过，完整过程与性能边界见[验收记录][polish]，不将复验表述为首次全绿。
+需要本机 Chromium 和 LibreOffice。样板编辑临时演示文稿，AI 使用固定仿真响应；正常插件连接 DSH 会话。1.1.1 完整回归 **387 项通过，0 跳过**，覆盖窄窗退出、写盘失败后重试、PPTX 下载和批注恢复。
 
 [问题反馈](https://github.com/hg1048596-pixel/dsh-ppt-canvas/issues) · [MIT License](https://github.com/hg1048596-pixel/dsh-ppt-canvas/blob/main/LICENSE)
 
