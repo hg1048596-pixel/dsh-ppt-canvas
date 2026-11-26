@@ -39,6 +39,38 @@ async function imported(page, previousFile) {
   return page.evaluate(() => window.__store.get().deck)
 }
 try {
+  await check('download the edited copy and annotation record, then reopen the same copy after reload', async (page, fixture) => {
+    await drop(page, fixture)
+    const deck = await imported(page, fixture.filePath)
+    const instruction = '请缩短第二页的说明。'
+    await page.evaluate(async instruction => {
+      const a = window.__app.__forTests.actions, deck = window.__store.get().deck
+      const note = a.createAnnotation({ slideId: deck.slides[1].id, target: { kind: 'region', rect: { x: 18, y: 24, w: 80, h: 50 } } })
+      a.updateAnnotation(note, { instruction }); a.finishAnnotation(note)
+      await a.manual([{ op: 'setText', id: 's1:4', paragraphs: [{ runs: [{ text: '保存后的标题' }] }] }], '编辑文字')
+    }, instruction)
+    const exportFile = async name => {
+      await page.getByRole('button', { name: '更多操作', exact: true }).click()
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name }).click()])
+      return { name: download.suggestedFilename(), bytes: readFileSync(await download.path()) }
+    }
+    const pptx = await exportFile('导出已保存的 PPTX')
+    assert.equal(pptx.name, '季度 复盘.pptx')
+    assert.deepEqual(pptx.bytes, readFileSync(deck.file))
+    assert.notDeepEqual(pptx.bytes, fixture.originalBytes)
+    assert.deepEqual(readFileSync(fixture.filePath), fixture.originalBytes)
+    const record = await exportFile('导出批注记录（JSON）')
+    assert.equal(record.name, '季度 复盘-批注.json')
+    const [note] = JSON.parse(record.bytes.toString('utf8')).drafts
+    assert.equal(note.instruction, instruction); assert.equal(note.page, 2)
+    assert.deepEqual(note.target.rect, { x: 18, y: 24, w: 80, h: 50 })
+    await page.reload()
+    await page.getByRole('button', { name: '继续上次文稿' }).click()
+    await page.waitForFunction(() => window.__store.get().annotations.length === 1)
+    assert.equal(await page.evaluate(() => window.__store.get().deck.file), deck.file)
+    assert.equal(await page.evaluate(() => window.__store.get().annotations[0].instruction), instruction)
+  }, { empty: true, floating: true, platform: 'Win32' })
+
   for (const [platform, dpr] of [['Win32', 1], ['MacIntel', 2]]) {
     await check(`${platform} pathless File drops open without manual path selection`, async (page, fixture) => {
       await drop(page, fixture)

@@ -90,7 +90,8 @@ export async function createMacHarness() {
           deck:settings.empty ? null : deck, open:settings.startOpen !== false, renderMode:'dom', sessionId:'mac-simulation', connectedSession:true});
         const root = ReactDOM.createRoot(document.getElementById('root'));
         root.render(React.createElement(settings.floating ? window.__app.FloatingPanel : window.__app.Panel,
-          {store:window.__store,sessionIds:['mac-simulation'],openPanel:()=>window.__store.set({open:true})}));
+          {store:window.__store,sessionIds:['mac-simulation'],openPanel:()=>window.__store.set({open:true}),
+           geometry:settings.savedGeometry && {load:()=>settings.savedGeometry,save:()=>{},initial:{width:1180,height:760}}}));
         window.__ready = true;
       })().catch(error => { window.__bootError = error.stack; throw error; });
     `
@@ -169,7 +170,7 @@ export async function createMacHarness() {
         await context.addInitScript(platform => {
           Object.defineProperty(Navigator.prototype, 'platform', { configurable: true, get: () => platform })
         }, settings.platform ?? 'MacIntel')
-        await context.addInitScript(settings => { window.__harnessSettings = settings }, { floating: settings.floating === true, startOpen: settings.startOpen !== false, empty: settings.empty === true })
+        await context.addInitScript(settings => { window.__harnessSettings = settings }, { floating: settings.floating === true, startOpen: settings.startOpen !== false, empty: settings.empty === true, savedGeometry: settings.savedGeometry })
         const page = await context.newPage()
         const errors = []
         page.on('pageerror', error => errors.push(error.message))

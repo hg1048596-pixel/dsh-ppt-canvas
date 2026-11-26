@@ -497,6 +497,19 @@ await step('api: render 页号越界返回 404（不静默夹到最后一页）'
 })
 
 // ---- 收尾 ----
+await step('api: export binds the exact saved document and refuses stale or incomplete requests', async () => {
+  const deck = await store.open(deckPath, { force: true })
+  const binding = { file: deck.file, rev: deck.rev, fingerprint: deck.deckFingerprint }
+  for (const body of [{}, { ...binding, file: 'different.pptx' }, { ...binding, rev: deck.rev + 1 }, { ...binding, fingerprint: 'old' }]) {
+    const { status, payload } = await api('api/export', body)
+    assertEqual(status, 409); assertEqual(payload.error.code, 'staleRev')
+  }
+  const written = readFileSync(deckPath)
+  writeFileSync(deckPath, Buffer.concat([written, Buffer.from([0])]))
+  const { status, payload } = await api('api/export', binding)
+  assertEqual(status, 409); assertEqual(payload.error.code, 'staleFile')
+})
+
 // Node 的 fetch 保持 keep-alive；只 close() 会让进程一直挂到对端超时。
 server.closeAllConnections?.()
 server.close()

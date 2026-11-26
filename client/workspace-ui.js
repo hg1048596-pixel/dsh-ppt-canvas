@@ -51,7 +51,7 @@ function createWorkspaceUi({ React, h = React.createElement, win, findShape, Ins
     if (state.annotationBatch || state.proposal) return { text: '原文件未修改', tone: 'muted' }
     if (state.error) return { text: '有待处理事项', tone: 'warn' }
     if (state.editingId || state.geometryPreview) return { text: '正在编辑', tone: 'muted' }
-    return { text: '已保存', tone: 'saved' }
+    return { text: deck.importInfo?.kind === 'copy' ? '已保存到导入副本' : '已保存到文稿', tone: 'saved' }
   }
 
   function Header({ state, store, deck, actions, titleBar, sessionIds = [], logOp }) {
@@ -112,15 +112,15 @@ function createWorkspaceUi({ React, h = React.createElement, win, findShape, Ins
         h('span', { className: 'dsh-ppt-document-icon' }, h(Icon, { name: 'file' })),
         h('strong', { title: deck?.file ?? file }, file),
         deck?.importInfo?.kind === 'copy' ? h('span', { className: 'dsh-ppt-import-badge', title: '当前编辑的是导入副本，修改保存在本机，不覆盖拖入的原文件。' }, '导入副本') : null,
-        h('span', { className: `dsh-ppt-save-state is-${status.tone}`, role: 'status', 'aria-live': 'polite' },
+        h('span', { className: `dsh-ppt-save-state is-${status.tone}`, title: deck?.file, role: 'status', 'aria-live': 'polite' },
           status.tone === 'saved' ? h(Icon, { name: 'check' }) : null, status.text),
       ),
       h('div', { className: 'dsh-ppt-header-actions' },
-        h(Button, { icon: 'undo', label: `撤销（${command}Z）`, disabled: !state.history?.canUndo || locked, onClick: () => invoke(actions, 'undo', store) }),
-        h(Button, { icon: 'redo', label: `重做（${command}Shift+Z）`, disabled: !state.history?.canRedo || locked, onClick: () => invoke(actions, 'redo', store) }),
+        h(Button, { icon: 'undo', className: 'dsh-ppt-history-tool', label: `撤销（${command}Z）`, disabled: !state.history?.canUndo || locked, onClick: () => invoke(actions, 'undo', store) }),
+        h(Button, { icon: 'redo', className: 'dsh-ppt-history-tool', label: `重做（${command}Shift+Z）`, disabled: !state.history?.canRedo || locked, onClick: () => invoke(actions, 'redo', store) }),
         h('span', { className: 'dsh-ppt-ui-divider' }),
         h('button', { type: 'button', ref: triggerRef, className: `dsh-ppt-ui-button${menu ? ' is-active' : ''}`, 'aria-label': '更多操作', title: '更多操作', 'aria-haspopup': 'menu', 'aria-expanded': Boolean(menu), onClick: () => setMenu(menu ? null : 'root') }, h(Icon, { name: 'more' })),
-        h(Button, { icon: 'minus', label: '最小化工作台', onClick: () => { if (state.editingAnnotationId) invoke(actions, 'finishAnnotation', store, state.editingAnnotationId); store.set({ open: false }) } }),
+        h(Button, { icon: 'close', label: '返回 DSH', title: '收起工作台，返回 DSH（Esc）', onClick: actions.minimize }, '返回 DSH'),
       ),
       menu ? h('div', { className: 'dsh-ppt-workspace-menu', ref: menuRef, role: 'menu', 'aria-label': ({ root: '工作台更多操作', view: '视图', ai: 'AI 连接', advanced: '高级与帮助' })[menu], style: { maxHeight: menuHeight },
         onKeyDown: event => {
@@ -135,7 +135,7 @@ function createWorkspaceUi({ React, h = React.createElement, win, findShape, Ins
           if (event.key === 'ArrowRight' && win.document.activeElement?.dataset.submenu) { event.preventDefault(); win.document.activeElement.click(); return }
           if (event.key === 'Tab') { setMenu(null); return }
           if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-          const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]:not(:disabled)')]
+          const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]:not(:disabled)')].filter(node => node.getClientRects().length)
           if (!items.length) return
           event.preventDefault()
           const at = items.indexOf(win.document.activeElement)
@@ -145,12 +145,16 @@ function createWorkspaceUi({ React, h = React.createElement, win, findShape, Ins
       },
         menu === 'root' ? h(React.Fragment, null,
           item('打开本地演示文稿…', () => invoke(actions, 'pickAndOpen', store), locked),
+          item('导出已保存的 PPTX', () => invoke(actions, 'exportPresentation', store), locked || !deck || Boolean(state.editingId || state.geometryPreview || state.manualRetry || state.proposal)),
+          item('导出批注记录（JSON）', () => invoke(actions, 'exportAnnotations', store), !deck || !(state.annotations.some(n => n.instruction.trim()) || state.annotationArchives.length)),
           item('打开内置演示文稿', () => invoke(actions, 'openDemo', store), locked),
           item('重新读取文稿', () => invoke(actions, 'reload', store), locked || !deck),
           h('div', { className: 'dsh-ppt-menu-separator', role: 'separator' }),
           submenu('视图', 'view'), submenu('AI 连接', 'ai', state.connectedSession ? '已连接' : '未连接'), submenu('高级与帮助', 'advanced'),
         ) : null,
         menu === 'view' ? h(React.Fragment, null, back('视图'),
+        item('撤销', () => invoke(actions, 'undo', store), locked || !state.history?.canUndo, { className: 'dsh-ppt-workspace-menu-item dsh-ppt-compact-history' }),
+        item('重做', () => invoke(actions, 'redo', store), locked || !state.history?.canRedo, { className: 'dsh-ppt-workspace-menu-item dsh-ppt-compact-history' }),
         item(state.workspaceMode === 'floating' ? '切换到完整工作台' : '切换到浮动面板', () => {
           const workspaceMode = state.workspaceMode === 'floating' ? 'workbench' : 'floating'
           store.set({ workspaceMode }); savePrefs?.({ workspaceMode })
@@ -160,6 +164,7 @@ function createWorkspaceUi({ React, h = React.createElement, win, findShape, Ins
           store.set({ renderMode }); savePrefs?.({ renderMode })
         }, locked)) : null,
         menu === 'advanced' ? h(React.Fragment, null, back('高级与帮助'),
+          item('按本地路径打开原件…', () => store.set({ askPath: true }), locked),
         item(state.selectionTool === 'region' ? '退出区域框选' : '区域框选（兼容模式）', () => store.set({ selectionTool: state.selectionTool === 'region' ? 'select' : 'region', region: null, regionCapture: null, selectedIds: [], editingId: null }),
           locked || !deck || Boolean(state.pendingRequestId), { 'data-testid': 'region-tool', 'aria-pressed': state.selectionTool === 'region' }),
           item('诊断与操作记录', () => store.set({ diagnosticsOpen: true })),
@@ -198,7 +203,8 @@ function createWorkspaceUi({ React, h = React.createElement, win, findShape, Ins
           h('span', { className: 'dsh-ppt-tool-label' }, label), h('kbd', null, key)))),
       h('span', { className: 'dsh-ppt-toolbar-hint' }, state.reanchorAnnotationId ? '在画布上点击对象或拖出区域，重新定位这条批注' : state.selectionTool === 'annotate' ? '点击对象，或拖框标记一处要求' : state.selectionTool === 'hand' ? '拖动画布浏览 · 空格临时切换抓手' : '双击编辑文字 · 拖动调整对象'),
       h('div', { className: 'dsh-ppt-toolbar-panels' },
-        h(Button, { icon: 'pages', label: state.showThumbs ? '收起页面列表' : '展开页面列表', 'aria-pressed': Boolean(state.showThumbs), onClick: () => store.set({ showThumbs: !state.showThumbs }) }),
+        h(Button, { icon: 'pages', className: 'dsh-ppt-pages-wide', label: state.showThumbs ? '收起页面列表' : '展开页面列表', 'aria-pressed': Boolean(state.showThumbs), onClick: () => store.set({ showThumbs: !state.showThumbs }) }),
+        h(Button, { icon: 'pages', className: 'dsh-ppt-pages-compact', label: state.narrowPages ? '收起页面列表' : '展开页面列表', 'aria-pressed': Boolean(state.narrowPages), onClick: () => store.set({ narrowPages: !state.narrowPages }) }),
         h(Button, { icon: 'panel', label: state.rightOpen === false ? '展开侧栏' : '收起侧栏', 'aria-pressed': state.rightOpen !== false, onClick: () => store.set({ rightOpen: state.rightOpen === false }) }),
       ),
     )

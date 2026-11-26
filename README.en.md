@@ -76,6 +76,9 @@ See the [development guide][development] for source installation and diagnostics
 2. Click to select; double-click, Enter or F2 to edit text. Drag handles to resize, or use properties to adjust position and style. Manual edits save directly.
 3. Press **A** to mark an object or region and enter its instructions. Continue on other pages. Enter adds a line; Ctrl/⌘ + Enter finishes the note **without sending it**. One editor moves into the sidebar when the viewport is narrow or space is insufficient, preserving text selection.
 4. Select notes in the sidebar and send the batch. Check **Before/After** and **Previous/Next change**, then confirm the batch. Generating or discarding a proposal does not write the deck.
+5. Choose **Return to DSH** in the top-right corner to collapse the workbench. With focus on the canvas, Esc dismisses the current interaction or selection first. Reopen the workbench to resume editing.
+
+The title bar identifies the save destination. Choose **More → Export saved PPTX** to download the edited copy, or export annotation drafts and completed rounds as JSON. After restarting, **Continue last presentation** reopens the saved file and its local drafts.
 
 | Action | Shortcut |
 | --- | --- |

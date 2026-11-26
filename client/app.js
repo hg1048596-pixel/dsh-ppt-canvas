@@ -155,6 +155,9 @@ function createPptApp(options) {
     } catch (error) {
       throw apiError('network', `无法连接 Host（${url}：${error.message}）`)
     }
+    if (path === 'export' && response.ok && response.headers.get('content-type') === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') {
+      return response.blob()
+    }
     // 先读文本再解析：失败时要把真实响应体写进错误里。
     // 只报「HTTP 405」等于什么都没说 —— 分不清是插件的 JSON 错误、DSH 的鉴权层，
     // 还是 SPA 兜底页。带上 content-type 与前 200 个字符就能一眼定位。
@@ -181,6 +184,20 @@ function createPptApp(options) {
       throw apiError(failure.code ?? 'internal', failure.message ?? '未知错误', failure.details)
     }
     return payload.value
+  }
+
+  function downloadFile(blob, name) {
+    const url = win.URL.createObjectURL(blob)
+    const link = doc.createElement('a')
+    try {
+      link.href = url
+      link.download = name
+      doc.body.appendChild(link)
+      link.click()
+    } finally {
+      link.remove()
+      timeout(() => win.URL.revokeObjectURL(url), 60000)
+    }
   }
 
   /** 走可用通道；换通道成功后就记住它。 */
@@ -1235,7 +1252,7 @@ function createPptApp(options) {
         win.removeEventListener('pointerup', onUp)
         win.removeEventListener('pointercancel', onCancel)
         win.removeEventListener('blur', onCancel)
-        win.removeEventListener('keydown', onKey)
+        win.removeEventListener('keydown', onKey, true)
         try { hostRef.current?.releasePointerCapture?.(pointerId) } catch { /* already released */ }
         regionCleanupRef.current = null
         store.set({ marquee: null })
@@ -1266,7 +1283,7 @@ function createPptApp(options) {
       win.addEventListener('pointerup', onUp)
       win.addEventListener('pointercancel', onCancel)
       win.addEventListener('blur', onCancel)
-      win.addEventListener('keydown', onKey)
+      win.addEventListener('keydown', onKey, true)
     }, [store, localPoint, slide, slideW, slideH, zoom])
 
     const onWheel = React.useCallback((event) => {
@@ -1417,7 +1434,7 @@ function createPptApp(options) {
         onClick: () => {
           if (!state.annotationBatch && (state.sending || state.pendingRequestId || state.proposal?.status === 'ready')) return
           if (state.editingAnnotationId) actions?.finishAnnotation(state.editingAnnotationId)
-          store.set({ slideIndex: index, selectedIds: [], region: null, regionCapture: null, marquee: null, editingId: null })
+          store.set({ slideIndex: index, narrowPages: false, selectedIds: [], region: null, regionCapture: null, marquee: null, editingId: null })
           savePrefs({ slideIndex: index })
         },
         onKeyDown: event => {
@@ -1914,13 +1931,12 @@ function createPptApp(options) {
                 : null,
             )
           : null,
-        h('span', { className: 'dsh-ppt-sep' }),
-        h('button', {
-          className: 'dsh-ppt-btn dsh-ppt-btn-close',
-          title: '最小化面板（数据保留）',
-          onClick: () => store.set({ open: false }),
-        }, '—'),
       ),
+      h('button', {
+        className: 'dsh-ppt-btn dsh-ppt-btn-close',
+        title: '收起工作台，返回 DSH',
+        onClick: actions.minimize,
+      }, '返回 DSH'),
     )
   }
 
@@ -2284,6 +2300,7 @@ function createPptApp(options) {
           '把这个报错截给开发者；点「重试」通常能直接恢复。'),
         h('div', { style: { marginTop: 10 } },
           h('button', { className: 'dsh-ppt-btn', onClick: () => this.setState({ error: null }) }, '重试'),
+          this.props.onClose ? h('button', { className: 'dsh-ppt-btn', onClick: this.props.onClose }, '返回 DSH') : null,
           h('button', { className: 'dsh-ppt-btn', style: { marginLeft: 8 }, onClick: () => win.location.reload() }, '刷新页面'),
         ),
       )
@@ -2360,31 +2377,28 @@ function createPptApp(options) {
       return off
     }, [state.open, state.sessionId, store])
 
-    const [box, setBox] = React.useState(() => {
-      const saved = geo.load()
+    const clampBox = React.useCallback(next => {
+      const maxWidth = Math.max(1, win.innerWidth - 16)
+      const maxHeight = Math.max(1, win.innerHeight - 16)
+      const width = clamp(next.width, Math.min(300, maxWidth), maxWidth)
+      const height = clamp(next.height, Math.min(280, maxHeight), maxHeight)
       return {
-        x: saved !== null && Number.isFinite(saved.x) ? saved.x : null,
-        y: saved !== null && Number.isFinite(saved.y) ? saved.y : null,
-        width: saved?.width ?? geo.initial.width,
-        height: saved?.height ?? geo.initial.height,
-        dragging: false,
-      }
-    })
-    const dragRef = React.useRef(null)
-    const boxRef = React.useRef(box)
-    boxRef.current = box
-
-    const clampBox = React.useCallback((next) => {
-      const maxX = Math.max(0, win.innerWidth - 160)
-      const maxY = Math.max(0, win.innerHeight - 60)
-      return {
-        ...next,
-        x: next.x === null ? null : clamp(next.x, -next.width + 160, maxX),
-        y: next.y === null ? null : clamp(next.y, 0, maxY),
-        width: clamp(next.width, 620, Math.max(620, win.innerWidth - 24)),
-        height: clamp(next.height, 380, Math.max(380, win.innerHeight - 24)),
+        ...next, width, height,
+        x: next.x === null ? null : clamp(next.x, 0, win.innerWidth - width),
+        y: next.y === null ? null : clamp(next.y, 0, win.innerHeight - height),
       }
     }, [])
+    const [box, setBox] = React.useState(() => {
+      const saved = geo.load()
+      return clampBox({
+        x: saved !== null && Number.isFinite(saved.x) ? saved.x : null,
+        y: saved !== null && Number.isFinite(saved.y) ? saved.y : null,
+        width: Number.isFinite(saved?.width) ? saved.width : geo.initial.width,
+        height: Number.isFinite(saved?.height) ? saved.height : geo.initial.height,
+        dragging: false,
+      })
+    })
+    const dragRef = React.useRef(null)
 
     const persist = React.useCallback((next) => {
       geo.save({ x: next.x, y: next.y, width: next.width, height: next.height })
@@ -2395,7 +2409,7 @@ function createPptApp(options) {
       if (event.button !== 0) return
       const target = event.target
       if (target !== null && target !== undefined && typeof target.closest === 'function' && target.closest('button') !== null) return
-      const host = event.currentTarget.parentElement
+      const host = event.currentTarget.closest('.dsh-ppt-float')
       if (host === null || host === undefined) return
       const rect = host.getBoundingClientRect()
       dragRef.current = { offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top }
@@ -2407,21 +2421,27 @@ function createPptApp(options) {
       if (event.button !== 0) return
       event.preventDefault()
       event.stopPropagation()
-      const start = { x: event.clientX, y: event.clientY, w: boxRef.current.width, h: boxRef.current.height }
+      const rect = event.currentTarget.closest('.dsh-ppt-float').getBoundingClientRect()
+      const start = { x: event.clientX, y: event.clientY, w: rect.width, h: rect.height }
       const onMove = (moveEvent) => {
         setBox(current => clampBox({
           ...current,
-          width: start.w + (moveEvent.clientX - start.x),
-          height: start.h + (moveEvent.clientY - start.y),
+          x: rect.left, y: rect.top,
+          width: Math.min(win.innerWidth - rect.left, start.w + moveEvent.clientX - start.x),
+          height: Math.min(win.innerHeight - rect.top, start.h + moveEvent.clientY - start.y),
         }))
       }
       const onUp = () => {
         win.removeEventListener('pointermove', onMove)
         win.removeEventListener('pointerup', onUp)
+        win.removeEventListener('pointercancel', onUp)
+        win.removeEventListener('blur', onUp)
         setBox(current => { persist(current); return current })
       }
       win.addEventListener('pointermove', onMove)
       win.addEventListener('pointerup', onUp)
+      win.addEventListener('pointercancel', onUp)
+      win.addEventListener('blur', onUp)
     }, [clampBox, persist])
 
     React.useEffect(() => {
@@ -2457,18 +2477,19 @@ function createPptApp(options) {
       return () => win.removeEventListener('resize', onResize)
     }, [clampBox])
 
-    if (!state.open) {
-      // 最小化状态：入口按钮 +（必要时）「要不要打开画布」提示卡
-      return h('div', { className: `dsh-ppt-launcherwrap${state.dragDepth > 0 ? ' is-drop-ready' : ''}`, ...importDropProps },
+    // Keep active editors and asynchronous saves alive while the shell is hidden.
+    const opened = React.useRef(false)
+    if (state.open) opened.current = true
+    const launcher = !state.open && h('div', { className: `dsh-ppt-launcherwrap${state.dragDepth > 0 ? ' is-drop-ready' : ''}`, ...importDropProps },
         h(PptPromptCard, { store, state, onOpen: () => openPanel() }),
         h('button', {
           className: 'dsh-ppt-launcher',
+          autoFocus: opened.current,
           title: '打开 PPT 协同编辑画布',
           onClick: () => openPanel(),
         }, 'PPT 画布'),
         h(DropOverlay, { state, compact: true }),
       )
-    }
 
     const style = state.workspaceMode === 'workbench' ? {
       position: 'absolute', inset: '0', width: '100%', height: '100%', borderRadius: '0',
@@ -2477,14 +2498,16 @@ function createPptApp(options) {
       top: box.y === null ? undefined : `${px(box.y)}px`,
       width: `${px(box.width)}px`,
       height: `${px(box.height)}px`,
-      right: box.x === null ? '20px' : undefined,
-      bottom: box.y === null ? '20px' : undefined,
+      right: box.x === null ? '8px' : undefined,
+      bottom: box.y === null ? '8px' : undefined,
     }
 
-    return h('div', { className: `dsh-ppt-float${state.workspaceMode === 'workbench' ? ' is-workbench' : ''}${box.dragging ? ' is-dragging' : ''}`, style },
-      h(PanelErrorBoundary, null,
+    return h('div', { style: { display: 'contents' } }, launcher,
+      opened.current && h('div', { hidden: !state.open, className: `dsh-ppt-float${state.workspaceMode === 'workbench' ? ' is-workbench' : ''}${box.dragging ? ' is-dragging' : ''}`, style },
+      h(PanelErrorBoundary, { onClose: () => { opened.current = false; store.set({ open: false }) } },
         h(Panel, {
           store,
+          keepMounted: true,
           // sessionIds / workspaceId 由 client.js 传入；漏传会让会话菜单恒为空。
           sessionIds,
           workspaceId,
@@ -2499,7 +2522,7 @@ function createPptApp(options) {
         title: '拖动改变大小',
         onPointerDown: onResizePointerDown,
       }) : null,
-    )
+    ))
   }
 
   // ------------------------------------------------------------------ 主界面
@@ -2772,6 +2795,34 @@ function createPptApp(options) {
 
     const actions = React.useMemo(() => ({
       ...annotationWorkflow.actions,
+      minimize() {
+        const current = store.get()
+        if (current.editingAnnotationId) annotationWorkflow.actions.finishAnnotation(current.editingAnnotationId)
+        else annotationWorkflow.persist()
+        store.set({ open: false, narrowPages: false, diagnosticsOpen: false, askPath: false, sessionMenuOpen: false })
+      },
+      async exportPresentation() {
+        const current = store.get(), deck = current.deck
+        if (!deck || current.loading || current.saving || current.editingId || current.geometryPreview || current.annotationBatch || current.proposal || current.sending || current.manualRetry) return
+        try {
+          const blob = await callApi('export', { file: deck.file, rev: deck.rev, fingerprint: deck.deckFingerprint })
+          downloadFile(blob, deck.file.split(/[/\\]/).pop())
+        } catch (error) { store.set({ error: describeError(error) }) }
+      },
+      exportAnnotations() {
+        const { deck, annotations, annotationArchives } = store.get()
+        if (!deck) return
+        const fileName = deck.file.split(/[/\\]/).pop()
+        // Keep the export portable: anchorSignature contains internal shape data.
+        const notes = list => list.filter(n => n.instruction.trim()).map(n => ({
+          number: n.number, annotationId: n.annotationId, slideId: n.slideId,
+          page: deck.slides.findIndex(slide => slide.id === n.slideId) + 1 || null,
+          target: n.target, instruction: n.instruction, status: n.status,
+        }))
+        const report = { fileName, fingerprint: deck.deckFingerprint, drafts: notes(annotations),
+          rounds: annotationArchives.map(round => ({ at: round.at, summary: round.summary, annotations: notes(round.annotations), results: round.results })) }
+        downloadFile(new win.Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }), fileName.replace(/\.pptx$/i, '') + '-批注.json')
+      },
       async resumeRegion() {
         if (store.get().annotationBatch) return annotationWorkflow.actions.resumeAnnotations()
         const current = store.get()
@@ -3193,10 +3244,13 @@ function createPptApp(options) {
         }
         if (event.key === 'Escape' && !event.defaultPrevented) {
           const current = store.get()
-          if (current.reanchorAnnotationId) store.set({ reanchorAnnotationId: null })
+          if (current.narrowPages) store.set({ narrowPages: false })
+          else if (current.reanchorAnnotationId) store.set({ reanchorAnnotationId: null })
           else if (current.editingAnnotationId) actions.finishAnnotation(current.editingAnnotationId)
           else if (current.askPath || current.diagnosticsOpen || current.sessionMenuOpen || current.moreOpen) store.set({ askPath: false, diagnosticsOpen: false, sessionMenuOpen: false, moreOpen: false })
-          else if (!current.sending && !current.proposal && !current.pendingRequestId) store.set({ selectedIds: [], region: null, regionCapture: null, marquee: null })
+          else if (current.selectedIds.length || current.activeAnnotationId || current.marquee || current.region) store.set({ selectedIds: [], activeAnnotationId: null, region: null, regionCapture: null, marquee: null })
+          else actions.minimize()
+          event.preventDefault()
         }
       }
       win.addEventListener('keydown', onKey)
@@ -3227,7 +3281,7 @@ function createPptApp(options) {
       const tick = async () => {
         if (stopped) return
         const snapshot = store.get()
-        if (snapshot.deck === null || snapshot.sending) return
+        if (!snapshot.open || snapshot.deck === null || snapshot.sending) return
         try {
           const status = await callApi('status')
           if (stopped) return
@@ -3275,7 +3329,9 @@ function createPptApp(options) {
 
     const dropProps = fileImport.useDropSurface({ store })
 
-    if (!state.open) {
+    const panelRef = React.useRef(null)
+    React.useLayoutEffect(() => { if (state.open) panelRef.current?.focus?.({ preventScroll: true }) }, [state.open])
+    if (!state.open && !props.keepMounted) {
       return h('div', { className: 'dsh-ppt-launcherwrap', ...dropProps },
         h(PptPromptCard, { store, state, onOpen: () => store.set({ open: true, pptPrompt: null }) }),
         h('button', {
@@ -3291,7 +3347,7 @@ function createPptApp(options) {
     const candidate = state.annotationBatch && state.proposal?.status === 'ready'
     const displayDeck = candidate && state.previewMode !== 'before' ? state.proposal.deck ?? deck : deck
     const displaySlide = displayDeck?.slides[state.slideIndex] ?? null
-    return h('div', { className: shellClass, tabIndex: -1, 'aria-label': 'PPT 创作工作台', ...dropProps },
+    return h('div', { ref: panelRef, className: shellClass, tabIndex: -1, 'aria-label': 'PPT 创作工作台', ...dropProps },
       h(workspaceUi?.Header ?? Header, {
         store, state, deck, actions, titleBar,
         sessionIds: availableSessions,
@@ -3305,7 +3361,7 @@ function createPptApp(options) {
       state.error !== null && state.error !== undefined && state.error !== ''
         ? h('div', { className: 'dsh-ppt-errorbar', role: 'alert' },
             h('span', { className: 'dsh-ppt-errorbar-text' }, state.error),
-            state.manualRetry?.file === deck?.file && state.manualRetry.message === state.error
+            state.manualRetry && state.manualRetry.file === deck?.file && state.manualRetry.message === state.error
               ? h('button', { className: 'dsh-ppt-mini', disabled: state.loading || state.saving || !!state.annotationBatch, onClick: () => actions.manual(state.manualRetry.ops, state.manualRetry.label) }, '重试保存')
               : state.importRetry ? h('button', { className: 'dsh-ppt-mini', disabled: state.loading || state.saving, onClick: () => actions.retryImport() }, '重试打开') : null,
             state.pendingRequestId ? h('button', { className: 'dsh-ppt-mini', disabled: state.sending, onClick: () => actions.resumeRegion() }, '重新查询') : null,
@@ -3326,8 +3382,8 @@ function createPptApp(options) {
           return index >= 0 ? `第 ${index + 1}/${involved.length} 个涉及页面` : `本批涉及 ${involved.length} 页`
         })()),
       ) : null,
-      h('div', { className: 'dsh-ppt-body dsh-ppt-workspace-body' },
-        state.showThumbs && deck !== null ? h(MemoThumbRail, { store, deck, state, actions }) : null,
+      h('div', { className: `dsh-ppt-body dsh-ppt-workspace-body${state.narrowPages ? ' has-page-drawer' : ''}${state.showThumbs ? '' : ' hide-wide-pages'}` },
+        (state.showThumbs || state.narrowPages) && deck !== null ? h(MemoThumbRail, { store, deck, state, actions }) : null,
         h('div', { className: 'dsh-ppt-center' },
           deck === null
             ? h('div', { className: 'dsh-ppt-welcome' },
@@ -3335,6 +3391,7 @@ function createPptApp(options) {
                 h('p', null, '拖入 .pptx，在画布上直接调整，或标注多处要求交给 AI。'),
                 h('p', null, '修改方案会先在原画布预览，确认后统一保存。'),
                 h('div', { className: 'dsh-ppt-btnrow' },
+                  prefs.lastDir ? h('button', { className: 'dsh-ppt-btn', disabled: state.loading, title: prefs.lastDir, onClick: () => actions.openPath(prefs.lastDir) }, '继续上次文稿') : null,
                   h('button', { className: 'dsh-ppt-btn is-primary', onClick: () => actions.openDemo() }, '打开内置演示文稿'),
                   h('button', {
                     className: 'dsh-ppt-btn',
@@ -3378,7 +3435,7 @@ function createPptApp(options) {
             return
           }
           store.set({ askPath: false })
-          void actions.openPath(typed)
+          void actions.importDropped({ files: [], paths: [{ path: typed, from: 'picker' }] })
         },
       }),
       h(DropOverlay, { state }),

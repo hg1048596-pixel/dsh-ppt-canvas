@@ -52,6 +52,89 @@ function contrast(foreground, background) {
 }
 
 try {
+  await check('floating controls stay on screen after restoring an off-screen box, dragging and resizing', async page => {
+    await page.evaluate(() => window.__store.set({ workspaceMode: 'floating' }))
+    const panel = page.locator('.dsh-ppt-float'), header = panel.locator('header')
+    const exit = panel.getByRole('button', { name: '返回 DSH' })
+    const more = panel.getByRole('button', { name: '更多操作', exact: true })
+    const toolbar = panel.getByRole('toolbar')
+    for (const width of [700, 600, 320]) {
+      await page.setViewportSize({ width, height: 480 })
+      await settleReact(page)
+      const box = await panel.boundingBox()
+      assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= 480, JSON.stringify(box))
+      for (const button of [exit, more, toolbar.getByRole('button', { name: '展开页面列表' }), toolbar.getByRole('button', { name: /侧栏/ })]) {
+        assert(await button.evaluate(node => {
+          const r = node.getBoundingClientRect()
+          return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+        }), await button.getAttribute('aria-label'))
+      }
+    }
+    await toolbar.getByRole('button', { name: '展开页面列表' }).click()
+    await panel.locator('.dsh-ppt-thumb').nth(1).click()
+    assert.equal(await page.evaluate(() => window.__store.get().slideIndex), 1)
+    assert.equal(await panel.locator('.dsh-ppt-thumbs').isVisible(), false)
+    await page.setViewportSize({ width: 800, height: 640 })
+    const beforeResize = await panel.boundingBox()
+    const grip = await page.locator('.dsh-ppt-resize').boundingBox()
+    await page.mouse.move(grip.x + 8, grip.y + 8); await page.mouse.down()
+    await page.mouse.move(grip.x + 108, grip.y + 48); await page.mouse.up()
+    await settleReact(page)
+    const resized = await panel.boundingBox()
+    assert.equal(resized.width, beforeResize.width + 100)
+    assert.equal(resized.x, beforeResize.x)
+    const start = await header.boundingBox()
+    await page.mouse.move(start.x + 18, start.y + 16); await page.mouse.down()
+    await page.mouse.move(790, 570); await page.mouse.up()
+    await settleReact(page)
+    const moved = await panel.boundingBox()
+    assert(moved.x > start.x && moved.x + moved.width <= 800 && moved.y + moved.height <= 640)
+    await exit.click()
+    await page.locator('.dsh-ppt-launcher').click()
+    await panel.locator('.dsh-ppt-native-canvas').focus()
+    await page.keyboard.press('Escape')
+    await page.locator('.dsh-ppt-launcher').waitFor()
+    assert.equal(await panel.isVisible(), false)
+  }, { floating: true, savedGeometry: { x: 2200, y: 1200, width: 1180, height: 760 } })
+
+  await check('a close while a text write is pending returns to DSH and keeps failed input for retry', async (page, fixture) => {
+    await page.evaluate(() => window.__store.set({ selectedIds: ['s1:4'] }))
+    const canvas = page.locator('.dsh-ppt-native-canvas')
+    await canvas.press('F2')
+    const text = page.getByLabel('编辑幻灯片文字'), replacement = '关闭后仍保留的编辑'
+    await text.fill(replacement)
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    const routePattern = '**/dsh-ppt/api/apply'
+    await page.route(routePattern, async route => {
+      await pending
+      await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'ioFailed', message: '写盘失败' } }) })
+    })
+    try {
+      await page.getByRole('button', { name: '返回 DSH' }).click()
+      await page.locator('.dsh-ppt-launcher').waitFor()
+    } finally { release() }
+    await page.waitForFunction(() => !window.__store.get().saving)
+    assert.deepEqual(readFileSync(fixture.filePath), fixture.originalBytes)
+    await page.unroute(routePattern)
+    await page.locator('.dsh-ppt-launcher').click()
+    assert.equal(await text.inputValue(), replacement)
+    await page.getByRole('button', { name: '重试保存' }).click()
+    await page.waitForFunction(() => !window.__store.get().editingId)
+    assert.equal(fixture.store.view().slides[0].shapes.find(s => s.id === 's1:4').text.plain, replacement)
+    await canvas.press('Escape')
+    assert.equal(await page.evaluate(() => window.__store.get().open), true)
+    await canvas.press('Escape')
+    await page.locator('.dsh-ppt-launcher').waitFor()
+  }, { floating: true })
+
+  await check('an opening error on the empty workbench leaves the exit accessible', async page => {
+    await page.evaluate(() => window.__store.set({ error: '无法打开这份文稿' }))
+    assert.match(await page.getByRole('alert').innerText(), /无法打开这份文稿/)
+    await page.getByRole('button', { name: '返回 DSH' }).click()
+    await page.locator('.dsh-ppt-launcher').waitFor()
+  }, { floating: true, empty: true })
+
   await check('completed annotations become readable summaries with human target labels', async (page, fixture) => {
     const ids = await notes(page, 3)
     assert.equal(await page.locator('.dsh-ppt-annotation-summary').count(), 3)

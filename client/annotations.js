@@ -33,7 +33,10 @@ function createAnnotationWorkflow(deps) {
         nextNumber: state.nextAnnotationNumber, archives: state.annotationArchives,
         batch: state.annotationBatch, pendingRequestId: state.annotationBatch ? state.pendingRequestId : null,
       }))
-    } catch { store.set({ draftStorageError: '本机草稿空间不足，请保留当前窗口并清理存储后重试。' }) }
+      if (state.draftStorageError) store.set({ draftStorageError: null })
+    } catch {
+      if (!state.draftStorageError) store.set({ draftStorageError: '批注草稿暂时无法写入本机存储，可从“更多操作”导出批注记录。' })
+    }
   }
   function restore(deck) {
     try {

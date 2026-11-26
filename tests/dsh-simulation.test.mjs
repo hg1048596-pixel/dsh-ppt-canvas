@@ -500,7 +500,7 @@ try {
     const undoButton = page => page.getByRole('button', { name: /^(?:↶\s*)?撤销(?:\s|$|（|\()/ }).first()
 
     await step('collapsed sidebar entry imports a real File through the distributed bundle without a model call', () => withScenario('success', async ({ page, original, file, admissions }) => {
-      await page.getByRole('button', { name: '最小化工作台', exact: true }).click()
+      await page.getByRole('button', { name: '返回 DSH', exact: true }).click()
       await page.waitForFunction(() => !window.__simulationStore.get().open)
       await page.evaluate(data => {
         const transfer = new DataTransfer()

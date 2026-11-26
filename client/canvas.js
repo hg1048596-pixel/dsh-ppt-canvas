@@ -284,6 +284,7 @@ function createNativeCanvas(deps) {
       if (!wrap) return
       const measure = () => {
         const next = { w: wrap.clientWidth, h: wrap.clientHeight }
+        if (!next.w || !next.h) return
         setDimensions(old => old.w === next.w && old.h === next.h ? old : next)
         if (layoutRef.current?.mode === 'fit') fit()
       }
@@ -343,13 +344,26 @@ function createNativeCanvas(deps) {
     React.useEffect(() => {
       const node = wrapRef.current
       if (!node) return
+      const pending = wheelRef.current
+      const applyDelta = () => {
+        const amount = pending.delta
+        pending.delta = 0
+        const next = clamp((store.get().zoom ?? latestRef.current.zoom) * Math.exp(-amount * .0015), .2, 4)
+        pending.expectedZoom = next
+        zoomAt(next, pending.x, pending.y, pending.anchor)
+      }
+      const drain = () => {
+        pending.frame = null
+        if (!pending.delta) return
+        applyDelta()
+        pending.frame = raf(drain)
+      }
       const wheel = event => {
         if (!event.ctrlKey && !event.metaKey) { wheelRef.current.anchor = null; return }
         if (editable(event.target)) return
         event.preventDefault()
         if (gestureRef.current) return
         const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? node.clientHeight : 1)
-        const pending = wheelRef.current
         const now = win.performance?.now?.() ?? Date.now()
         if (!pending.anchor || now - pending.at > 240 || Math.hypot(pending.x - event.clientX, pending.y - event.clientY) > 1 || Math.abs((store.get().zoom ?? latestRef.current.zoom) - pending.expectedZoom) > 1e-10) {
           const box = hostRef.current.getBoundingClientRect(), current = latestRef.current
@@ -358,13 +372,10 @@ function createNativeCanvas(deps) {
         }
         pending.at = now
         pending.delta += delta; pending.x = event.clientX; pending.y = event.clientY
-        if (pending.frame === null) pending.frame = raf(() => {
-          pending.frame = null
-          const amount = pending.delta; pending.delta = 0
-          const next = clamp((store.get().zoom ?? latestRef.current.zoom) * Math.exp(-amount * .0015), .2, 4)
-          pending.expectedZoom = next
-          zoomAt(next, pending.x, pending.y, pending.anchor)
-        })
+        if (pending.frame === null) {
+          applyDelta()
+          pending.frame = raf(drain)
+        }
       }
       node.addEventListener('wheel', wheel, { passive: false })
       return () => { node.removeEventListener('wheel', wheel); if (wheelRef.current.frame !== null) caf(wheelRef.current.frame); wheelRef.current = { frame: null, delta: 0, x: 0, y: 0 } }
@@ -504,7 +515,22 @@ function createNativeCanvas(deps) {
         gestureRef.current = null
         setGestureCursor(null)
       }
-      const move = next => { if (next.pointerId !== pointerId || done) return; last = next; if (frame === null) frame = raf(() => { frame = null; flush() }) }
+      const drain = () => {
+        frame = null
+        if (!last || done) return
+        flush()
+        frame = raf(drain)
+      }
+      const move = next => {
+        if (next.pointerId !== pointerId || done) return
+        last = next
+        // Respond to isolated events immediately. Coalesce bursts to the latest
+        // pointer position until the next paint, including the final pointerup.
+        if (frame === null) {
+          flush()
+          frame = raf(drain)
+        }
+      }
       const up = next => { if (next.pointerId !== pointerId || done) return; last = next; flush(); cleanup(); handlers.end?.(next) }
       const cancel = () => { if (done) return; cleanup(); handlers.cancel?.(); setGuides([]); setMarquee(null) }
       const key = next => { if (next.key === 'Escape') { next.preventDefault(); next.stopPropagation(); cancel() } }
@@ -716,10 +742,13 @@ function createNativeCanvas(deps) {
       if (key === 'escape') {
         consume()
         const current = store.get()
-        if (current.reanchorAnnotationId) store.set({ reanchorAnnotationId: null })
+        if (current.narrowPages) store.set({ narrowPages: false })
+        else if (current.reanchorAnnotationId) store.set({ reanchorAnnotationId: null })
         else if (current.editingAnnotationId) actions.finishAnnotation?.(current.editingAnnotationId)
         else if (hand) store.set({ selectionTool: 'select' })
-        else store.set({ selectedIds: [], activeAnnotationId: null })
+        else if (annotate) store.set({ selectionTool: 'select' })
+        else if (current.selectedIds.length || current.activeAnnotationId) store.set({ selectedIds: [], activeAnnotationId: null })
+        else actions.minimize?.()
         setError('')
         return
       }
@@ -863,7 +892,10 @@ function createNativeCanvas(deps) {
             },
             onBlur: () => { if (!textRef.current?.error && !textRef.current?.saving) void commitText() },
           }),
-          textEdit.error ? h('div', { className: 'dsh-ppt-native-text-error', role: 'alert', style: { position: 'absolute', left: editingShape.geometry.x * zoom, top: (editingShape.geometry.y + editingShape.geometry.h) * zoom + 8, zIndex: 60, padding: 8, background: 'var(--ppt-raised,var(--dsw-alias-bg-layer-1,#fff))', color: 'var(--ppt-text,var(--dsw-alias-label-primary,#223))' } }, textEdit.error, h('button', { onMouseDown: event => event.preventDefault(), onClick: () => { void commitText({ returnFocus: true }) } }, '重试保存')) : null,
+          textEdit.error ? h('div', {
+            className: 'dsh-ppt-native-text-error', role: 'alert', 'data-native-control': true,
+            style: { position: 'absolute', left: editingShape.geometry.x * zoom, top: (editingShape.geometry.y + editingShape.geometry.h) * zoom + 8, zIndex: 60, padding: 8, background: 'var(--ppt-raised,var(--dsw-alias-bg-layer-1,#fff))', color: 'var(--ppt-text,var(--dsw-alias-label-primary,#223))' },
+          }, textEdit.error, h('button', { onMouseDown: event => event.preventDefault(), onClick: () => { void commitText({ returnFocus: true }) } }, '重试保存')) : null,
         ) : null,
         ),
       )),

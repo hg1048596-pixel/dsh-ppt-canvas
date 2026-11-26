@@ -221,6 +221,20 @@ export async function handleRequest(req, res, store, bus, logger) {
       return
     }
     const body = await readJsonBody(req)
+    if (name === 'export') {
+      const open = store.requireCurrent()
+      if (!body || body.file !== open.filePath || body.rev !== open.rev || body.fingerprint !== open.fingerprint) {
+        throw new DeckError('staleRev', '文稿或版本已改变，请重新检查后导出。')
+      }
+      store.assertExactOnDisk(open)
+      res.writeHead(200, {
+        'content-type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'content-length': open.buffer.length,
+        'cache-control': 'no-store',
+      })
+      res.end(open.buffer)
+      return
+    }
     const value = await handlePost(name, body, store, bus)
     send(res, 200, { ok: true, value })
   } catch (error) {
